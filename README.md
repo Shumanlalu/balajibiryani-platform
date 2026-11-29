@@ -1,6 +1,6 @@
 # Balaji Biryani — self-hosted food delivery platform
 
-A complete, self-hostable food delivery system with **three native Android apps** and a **web admin panel**, backed by one FastAPI + SQLite server. No paid APIs, no mandatory subscriptions, no Google Play account required for development builds.
+A complete food delivery system with **three native Android apps** and a **web admin panel**, backed by one FastAPI + PostgreSQL service. It is deployed live on Vercel with Neon Postgres and Vercel Blob; SQLite is used only for local development. No paid APIs, no mandatory subscriptions, and no Google Play account are required to install the signed APKs.
 
 ## What is included
 
@@ -10,14 +10,14 @@ A complete, self-hostable food delivery system with **three native Android apps*
 | Restaurant Android app | Native Java 17, Android SDK | Implemented |
 | Delivery partner Android app | Native Java 17, Android SDK | Implemented |
 | Web admin panel | Server-rendered Jinja2 + vanilla JS | Implemented |
-| Unified backend | Python 3.11 · FastAPI · SQLAlchemy · SQLite | Implemented |
+| Unified backend | Python 3.12 · FastAPI · SQLAlchemy · Neon Postgres (SQLite locally) | Live on Vercel |
 | Database migrations & seed | Alembic-compatible models + idempotent seed | Implemented |
 | Automated tests | pytest | Implemented |
 | Signed APK builds | Gradle 8.9 + AGP 8.7.3 | Implemented |
 
 ## Quick start (Windows, development only)
 
-The steps below are for **local development and testing only**. They must not be used as the production deployment. For 24/7 availability, follow `docs/DEPLOYMENT.md` and deploy the Docker stack to a remote VPS/cloud server with a domain and HTTPS.
+The steps below are for **local development and testing only**. Production already runs independently of this computer on Vercel. The Docker stack in `deploy/` remains available as a provider-neutral self-hosting alternative.
 
 Open **PowerShell** in this folder and run:
 
@@ -37,7 +37,7 @@ Then open:
 - API documentation: <http://127.0.0.1:8000/docs>
 - Health check: <http://127.0.0.1:8000/health>
 
-**Seed credentials** (development/test data only; never use these in production):
+**Seed credentials** (local development and the isolated preview environment only; never use these in production):
 
 | Role | Username | Password |
 |---|---|---|
@@ -63,19 +63,33 @@ APKs are copied to `artifacts/apk/`:
 - `balajibiryani-restaurant-release.apk`
 - `balajibiryani-delivery-release.apk`
 
+Verified public downloads (GitHub Release v1.0.0, HTTPS):
+
+- [Customer APK](https://github.com/Shumanlalu/balajibiryani-platform/releases/download/v1.0.0/balajibiryani-customer-release.apk)
+- [Restaurant APK](https://github.com/Shumanlalu/balajibiryani-platform/releases/download/v1.0.0/balajibiryani-restaurant-release.apk)
+- [Delivery Partner APK](https://github.com/Shumanlalu/balajibiryani-platform/releases/download/v1.0.0/balajibiryani-delivery-release.apk)
+
 Install on a phone with `adb install -r <apk>` or by opening the file on the device (enable "Install unknown apps" for your file manager).
 
 **Connecting apps to the server**
 
-Release APKs contain **no localhost, emulator, or LAN default address**. On first launch, tap **Server URL** on the sign-in screen and enter the public HTTPS address of the deployed backend, for example `https://balaji.example.com`. The app appends `/api/v1` automatically and saves the address on the device, so testers enter it only once. Release builds allow HTTPS only; debug builds may use HTTP for local development.
+Release APKs contain **no localhost, emulator, or LAN default address**. On first launch, tap **Server URL** on the sign-in screen and enter `https://balajibiryani-platform.vercel.app`. The app appends `/api/v1` automatically and saves the address on the device, so testers enter it only once. Release builds allow HTTPS only; debug builds may use HTTP for local development.
 
 A missing server URL produces a friendly in-app message instead of a connection error to a non-existent address.
 
-## Cloud deployment status
+## Live deployment status
 
-A provider-neutral Docker Compose + Caddy HTTPS deployment package is included in `deploy/`, with a full setup, backup, and migration guide in `docs/DEPLOYMENT.md`. It runs independently of this Windows computer after deployment.
+| Service | Public URL | Notes |
+|---|---|---|
+| Super Admin website | <https://balajibiryani-platform.vercel.app/admin> | Owner credentials are stored as Vercel environment variables, not in source |
+| Backend API | <https://balajibiryani-platform.vercel.app/api/v1> | Health: <https://balajibiryani-platform.vercel.app/health> |
+| API documentation | <https://balajibiryani-platform.vercel.app/docs> | Swagger UI |
+| Isolated QA environment | <https://balajibiryani-platform-j9fkcci1y-shuman2.vercel.app> | Separate database and Blob store; demo data only here |
+| Customer APK | [Download](https://github.com/Shumanlalu/balajibiryani-platform/releases/download/v1.0.0/balajibiryani-customer-release.apk) | Signed release build |
+| Restaurant APK | [Download](https://github.com/Shumanlalu/balajibiryani-platform/releases/download/v1.0.0/balajibiryani-restaurant-release.apk) | Signed release build |
+| Delivery APK | [Download](https://github.com/Shumanlalu/balajibiryani-platform/releases/download/v1.0.0/balajibiryani-delivery-release.apk) | Signed release build |
 
-**No cloud deployment was performed from this build environment:** no cloud account credentials, cloud CLI, or hosting access were available. Therefore no public URLs or APK download links are claimed here. See `docs/DEPLOYMENT.md` and `docs/QA.md` for the exact remaining steps.
+Production is connected to GitHub `main`; every push deploys automatically. Demo accounts are absent from production. The Docker Compose + Caddy package in `deploy/` remains a provider-neutral alternative for self-hosting.
 
 ## Central order workflow
 
@@ -120,7 +134,7 @@ Nothing above is required for local development, and nothing is purchased automa
 
 ## Important notes
 
-- The included signing keystore is **development-only** (`android/balajibiryani-release.jks`). Anyone with this keystore and its passwords can sign updates that replace your installed apps, so keep both private, back them up offline, and generate a new production keystore before public distribution. The passwords are currently in `android/local.properties` for local builds only; never commit or upload that file with real credentials.
+- The release APKs are signed with a dedicated production keystore generated for v1.0.0. The keystore, password, and alias are backed up as Vercel Secrets; the local `android/local.properties` file is git-ignored and must never be committed.
 - Do not expose port 8000 directly to the internet. Use the Caddy HTTPS reverse proxy in `deploy/` and restrict the VPS firewall to ports 80/443.
 - The Owner account still cannot read private customer–delivery chat without an explicit `messages.read` grant, a stated reason, and an audit log entry.
 

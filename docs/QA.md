@@ -1,102 +1,96 @@
 # QA plan and verification record
 
+## Live environments
+
+| Environment | URL | Data |
+|---|---|---|
+| Production | <https://balajibiryani-platform.vercel.app> | Clean production database; no demo accounts |
+| Production admin | <https://balajibiryani-platform.vercel.app/admin> | Owner from Vercel environment variables |
+| Isolated QA | <https://balajibiryani-platform-j9fkcci1y-shuman2.vercel.app> | Separate database and Blob store; demo seed enabled |
+
+Demo credentials are confined to local development and the isolated QA environment. Production uses the owner account provisioned from Vercel environment variables.
+
 ## Automated backend tests
 
-Run: `.\scripts\test.ps1`
+Run locally with `.\scripts\test.ps1`.
 
-Coverage areas:
-1. Registration, login, logout, refresh rotation, lockout after failures.
-2. Password recovery via configured token, password reset.
-3. RBAC: CEO without a permission is denied; restaurant admin cannot read another restaurant's orders.
-4. MFA enrollment and verification (if enabled in test config).
-5. Restaurant closed / paused / busy / holiday rejection at order creation.
-6. Server-side price calculation, coupon validation, policy snapshot.
-7. Idempotent order creation (same key returns same order).
-8. Order state machine: legal transitions succeed, illegal transitions return 409.
-9. Admin approval/rejection with reason; notifications generated.
-10. Delivery assignment, accept, pickup OTP, delivery OTP, failed attempt.
-11. Chat allowed only during active delivery and only for participants.
-12. Restricted admin message access requires permission + reason and writes audit.
-13. Support ticket lifecycle and notifications.
-14. Backup creation and restore path.
+Latest result: **10 passed** on 2026-11-29 after the preview-seeding change.
 
-## Manual API smoke test
+Coverage includes registration/login/refresh/lockout, password recovery, RBAC, MFA, restaurant availability rules, server-side pricing, coupons, idempotent order creation, the order state machine, approval/rejection, delivery assignment and OTP proof, chat restrictions, support tickets, and backups.
 
-Quick sequence (use the seeded accounts listed in `README.md`: `owner`, `customer`, `restaurant`, `delivery`).
+## Remote HTTP smoke test
 
-1. `POST /api/v1/auth/login` as `customer1` → save access token.
-2. `GET /api/v1/restaurants` → pick a restaurant, `GET /api/v1/restaurants/{id}/menu`.
-3. `POST /api/v1/cart/items`, then `POST /api/v1/orders/quote`, then `POST /api/v1/orders` with an `Idempotency-Key`.
-4. Confirm order status is `PENDING_APPROVAL`.
-5. Sign in as `owner`, call `GET /api/v1/admin/orders`, then `POST /api/v1/admin/orders/{id}/approve`.
-6. Sign in as `restaurant1`, confirm the order is visible; accept → prepare → ready.
-7. Sign in as `owner`, assign the order to `partner1`.
-8. Sign in as `partner1`, accept → pickup → delivered with OTP.
-9. Confirm customer sees `DELIVERED` and can submit a review.
+Run with:
 
-## Android verification
+```powershell
+.\.venv\Scripts\python.exe scripts\smoke_test.py https://balajibiryani-platform-j9fkcci1y-shuman2.vercel.app
+```
 
-- `.\scripts\build-apks.ps1` produces six APKs (debug + release for each app).
-- Release APKs are signed with the development keystore.
-- `adb install -r` on an emulator/device; no Google Play account needed.
-- Manual on-device checks: first-login guide appears once, friendly error popups include Retry (where safe) and Help, cart survives network errors, chat is only available during active delivery.
+Latest result: **27/27 checks passed** against the live isolated QA deployment.
+
+Verified sequence: public config and restaurant list, owner/customer/restaurant logins, menu, cart, server quote, order creation in `PENDING_APPROVAL`, idempotency, restaurant cannot bypass approval, admin approval, customer sees approved status, reject-after-approve blocked, kitchen prepare/ready, delivery partner list, admin assignment, partner login/accept, delivery record exposure, pickup OTP, delivered proof, and final `DELIVERED` status.
 
 ## Web admin verification
 
-- Login as owner, visit every sidebar section.
-- Approve a pending order and verify the restaurant app can see it.
-- Change a config value and confirm historical order snapshots are unchanged.
-- Upload a short audio file and preview it.
-- Create a backup and confirm it appears in the list.
+Run locally against production with owner credentials supplied from Vercel environment variables. A reusable development/QA script is also available:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\admin_check.py https://balajibiryani-platform-j9fkcci1y-shuman2.vercel.app
+```
+
+Latest results:
+
+- Isolated QA: **6/6 checks passed** — login page, HttpOnly cookie login, dashboard, 28 navigation pages, static assets, and seven cookie-only API calls.
+- Production: login page, owner cookie login, dashboard, 28 navigation pages, static assets, and seven cookie-only API calls all **PASS** using the real owner credentials from Vercel.
+
+## APK verification
+
+`.\scripts\build-apks.ps1` rebuilt all six APKs after the latest Android fixes.
+
+| Check | Result |
+|---|---|
+| Six APKs produced | PASS |
+| Production signing key | Dedicated v1.0.0 key; certificate SHA-256 `d17a9f5ba59fcb191310aa89262c7d47de74dfbb93b67423c8c483f80face4be` |
+| `apksigner verify` | PASS — v1 and v2 schemes for all three release APKs |
+| Package metadata | PASS — `com.balajibiryani.customer`, `.restaurant`, `.delivery`, version 1.0.0 |
+| Default server URL | PASS — compiled `api_base_url` is empty |
+| Localhost/emulator URLs | PASS — none found in any APK |
+| Cleartext traffic | PASS — `usesCleartextTraffic=false` in all release manifests |
+| HTTPS download links | PASS — all three GitHub Release assets downloaded and SHA-256 matched |
+| Physical device install | Not verifiable here; no Android device attached to the build machine |
+
+Release page: <https://github.com/Shumanlalu/balajibiryani-platform/releases/tag/v1.0.0>
+
+## Production safety checks
+
+- `/health`, `/api/v1/health`, `/docs`, and `/admin/login`: HTTP 200.
+- Owner API login: PASS.
+- Owner cookie admin login: PASS.
+- Demo accounts in production: **absent**.
+- Production restaurant count at verification: 0 (clean marketplace; no demo catalogue).
+- Admin health endpoint: HTTP 200.
+- Deployment protection: disabled so public URLs are reachable.
+- Auto deployment from GitHub `main`: connected.
 
 ## Results record
 
-Fill after running:
-
-| Area | Command / steps | Result | Notes |
-|---|---|---|---|
-| Brand rename | source/package/DB/keystore/APK scan | PASS | zero old brand tokens remain in sources; new wordmark verified in admin HTML/CSS and 3 splash screens |
-| One-click start | `.\scripts\start.ps1 -Port 8001` | PASS | server health 200, seed applied |
-| Backend pytest | `.\scripts\test.ps1` | PASS — 10 passed | 3 harmless deprecation warnings |
-| HTTP smoke test | `python scripts\smoke_test.py` | PASS — 27/27 checks | full live lifecycle: cart → quote → pending → approval → kitchen → assignment → pickup OTP → delivery OTP → DELIVERED |
-| Admin UI routes | login + 28 pages via httpx | PASS | all 200 after cookie login; static CSS/JS 200 |
-| Cookie API fallback | cookie-only admin API calls | PASS | 7/7 endpoints 200 |
-| APK build | `.\scripts\build-apks.ps1` | PASS — 6 signed APKs | debug + release for all three apps, 0.06–0.1 MB each |
-| APK signature | `apksigner verify` | PASS | v1 + v2 signing verified |
-| App contract checks | targeted HTTP calls | PASS | restaurant cannot see pending orders, item customization save/read, password change |
-| Device install | `adb install` | _pending manual_ | no device attached in build environment |
-| Admin verification script | `python scripts/admin_check.py` | PASS — 6/6 checks | login page, HttpOnly cookie login, 28/28 nav pages, 2/2 static assets, 7/7 cookie-only API calls |
-| Cloud-ready APK rebuild | clean + `.\scripts\build-apks.ps1` | PASS — 6 APKs | rebuilt after runtime server-URL changes; release packages/labels verified with `aapt dump badging` |
-| APK cloud URL safety | `aapt dump --values resources` + ZIP byte scan | PASS | compiled `api_base_url` is empty; no `http://localhost`, `http://10.0.2.2`, or emulator URL in any APK; release manifest `usesCleartextTraffic=false` |
-| APK signature after rebuild | `apksigner verify --verbose` | PASS | v1 + v2 signing verified for all six APKs |
-| Deployment configuration | `deploy/` + `docs/DEPLOYMENT.md` review | PREPARED, NOT RUN | Docker/Caddy/env/backup docs exist; `docker` is not installed here, so compose startup was not runtime-tested |
-| Cloud deployment | cloud CLI/account check | BLOCKED | no `vercel`, `netlify`, `aws`, `gcloud`, `doctl`, `az`, `docker`, or `gh`; no deployment env vars; no SSH keys or cloud config dirs |
-| Public HTTPS URLs / APK downloads | deployment creation | NOT DONE | cannot be created or verified without hosting/domain credentials; no fake links are claimed |
-| Remote cross-app testing | real remote backend | NOT DONE | depends on the blocked deployment above |
-
-## Final delivery checklist status
-
-| Requirement | Status | Exact remaining step / reason |
+| Area | Result | Notes |
 |---|---|---|
-| Public customer website URL, if applicable | NOT APPLICABLE | No customer web interface is implemented; customer interface is the Android app |
-| Public restaurant web interface, if available | NOT APPLICABLE | No restaurant web interface is implemented; restaurant interface is the Android app |
-| Public delivery partner web interface, if available | NOT APPLICABLE | No delivery web interface is implemented; partner interface is the Android app |
-| Public Super Admin URL | BLOCKED | Deploy `deploy/docker-compose.yml` to a VPS/cloud host with a domain; then verify `https://<domain>/admin` |
-| Backend API URL | BLOCKED | Same deployment; verify `https://<domain>/health` and `/docs` |
-| Remote database connection | PREPARED, NOT DEPLOYED | SQLite file is on the persistent `app_data` volume in the Compose stack; deploy the stack to activate it |
-| Customer APK download link | BLOCKED — file built | APK exists at `artifacts/apk/balajibiryani-customer-release.apk`; a real download URL requires hosting/file storage |
-| Restaurant APK download link | BLOCKED — file built | APK exists at `artifacts/apk/balajibiryani-restaurant-release.apk`; a real download URL requires hosting/file storage |
-| Delivery Partner APK download link | BLOCKED — file built | APK exists at `artifacts/apk/balajibiryani-delivery-release.apk`; a real download URL requires hosting/file storage |
-| Verified backend connectivity | LOCAL PASS / REMOTE NOT DONE | 27/27 local smoke checks pass; remote verification awaits deployment |
-| Verified cross-application testing | NOT DONE | Requires the deployed HTTPS backend and multiple devices/networks |
-| Computer-independent cloud deployment | NOT DONE | Requires user-provided hosting access; the local computer must not be used as production |
-| Future Hostinger migration instructions | DONE | See `docs/DEPLOYMENT.md` for VPS setup, env vars, backups, restore, and provider migration |
+| Brand rename | PASS | No old brand tokens remain in app/admin sources |
+| One-click local start | PASS | Local server health 200, seed applied |
+| Backend pytest | PASS | 10 passed |
+| Remote order lifecycle | PASS | 27/27 checks on isolated live QA deployment |
+| Admin UI routes | PASS | 28/28 pages on QA and production |
+| Cookie API fallback | PASS | 7/7 endpoints on QA and production |
+| APK build/signature | PASS | Six signed APKs; release keys verified |
+| APK cloud URL safety | PASS | Empty default server URL; HTTPS-only release manifests |
+| GitHub Release downloads | PASS | Real HTTPS links, checksums matched |
+| Cloud backend | PASS | Vercel + Neon + Blob live and connected |
+| Cross-app HTTP testing | PASS | Full lifecycle exercised against the live backend |
+| On-device install/manual UX | Pending | Requires a physical device or emulator with network access |
 
-## What is needed from the project owner to finish deployment
+## Notes
 
-Provide one of the following, then deployment and remote verification can continue:
-
-1. Hostinger VPS (or equivalent) SSH host, username, and SSH key/password, plus a domain or subdomain whose DNS can be pointed at that server; or
-2. Credentials for a cloud account that can create a container host and public DNS/HTTPS endpoint.
-
-No deployment has been claimed or faked. The local Windows machine remains a development/build machine only.
+- The production owner password is not stored in this repository or this document. It is a Vercel environment variable and can be viewed in the Vercel dashboard by the project owner.
+- The isolated QA environment is for disposable orders and demo accounts. Do not use it as the production server URL for real customers.
+- Android release builds require the tester to enter `https://balajibiryani-platform.vercel.app` once via the in-app **Server URL** control.
