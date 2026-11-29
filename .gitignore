@@ -21,3 +21,6 @@ backend/data/*.db-*
 node_modules/
 backend/uploads/
 backend/data/
+
+.vercel
+.env*
