@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 
 from app.config import settings
 from app.db import SessionLocal
-from app.models import Role, User
+from app.models import Role, User, Verification
 from app.uploads import PRIVATE_BACKUP_DIR, _blob_access, storage_mode
 from tests.conftest import bearer, unwrap
 
@@ -221,6 +221,57 @@ def test_admin_generic_patch_cannot_change_order_status(client: TestClient, env)
     )
     assert patched["status"] == order["status"]
     assert patched["total_cents"] == order["total_cents"]
+
+
+def test_admin_generic_patch_cannot_approve_verification(client: TestClient):
+    owner = bearer(
+        unwrap(
+            client.post(
+                "/api/v1/auth/login",
+                json={"username": "owner", "password": "Owner@12345"},
+            )
+        )["access"]
+    )
+    username = _unique("verifyguard")
+    registered = unwrap(
+        client.post(
+            "/api/v1/auth/register",
+            json={
+                "role": "restaurant",
+                "username": username,
+                "password": "Kitchen@12345",
+                "restaurant_name": "Guard Kitchen " + username[-6:],
+            },
+        ),
+        201,
+    )
+    db = SessionLocal()
+    try:
+        row = (
+            db.query(Verification)
+            .filter(
+                Verification.user_id == registered["user"]["id"],
+                Verification.status == "PENDING",
+            )
+            .first()
+        )
+        verification_id = row.id
+    finally:
+        db.close()
+
+    patched = unwrap(
+        client.patch(
+            f"/api/v1/admin/verifications/{verification_id}",
+            headers=owner,
+            json={"status": "APPROVED", "note": "approval bypass attempt"},
+        )
+    )
+    assert patched["status"] == "PENDING"
+    db = SessionLocal()
+    try:
+        assert db.get(Verification, verification_id).status == "PENDING"
+    finally:
+        db.close()
 
 
 def test_admin_payments_write_requires_manage_permission(client: TestClient, env):

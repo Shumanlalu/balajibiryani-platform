@@ -203,7 +203,12 @@ def main() -> int:
         doc_row = next((d for d in docs if d.get("user_id") == uid and d.get("entity_type") == "DELIVERY"), None)
         check("D: document appears in pending documents", bool(doc_row), str(doc_row and doc_row.get("document_type")))
         if doc_row:
-            reviewed = owner.patch(f"/admin/verifications/{doc_row['id']}", json={"status": "APPROVED", "note": "QA document approved"})
+            # Verification decisions must go through the dedicated workflow
+            # endpoint; generic CRUD no longer changes workflow fields.
+            reviewed = owner.post(
+                f"/admin/partners/{uid}/verify",
+                json={"approve": True, "note": "QA document approved"},
+            )
             check("D: document status updated", reviewed.status_code == 200, str(reviewed.status_code))
             all_docs = items(owner.get("/admin/verifications?limit=100"))
             after_doc = find_by(all_docs, "id", doc_row["id"])
