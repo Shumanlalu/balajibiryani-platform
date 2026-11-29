@@ -121,13 +121,18 @@ public final class SessionStore {
     public void markGuideSeenHere() { p.edit().putString("guide_seen_for", accountKey()).apply(); }
 
     public void clear() {
+        // Keep the operator-selected backend and locale. These are connection
+        // settings, not credentials: wiping them on logout made the next login
+        // fail with SERVER_URL_MISSING after the app was restarted.
+        String baseUrl = getApiBaseUrl();
+        String locale = getLocale();
         p.edit().clear().apply();
+        if (!baseUrl.isEmpty()) setApiBaseUrl(baseUrl);
+        if (!locale.isEmpty()) setLocale(locale);
     }
 
     public void logout() {
-        String locale = getLocale();
         clear();
-        if (!locale.isEmpty()) setLocale(locale);
     }
 
     private static JSONObject unwrap(Object response) {

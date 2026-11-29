@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+from urllib.parse import urlparse
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -61,4 +62,19 @@ app.mount(
 @app.get("/health", include_in_schema=False)
 @app.get(f"{API_PREFIX}/health", tags=["system"])
 def health_root():
-    return ok({"status": "ok", "service": "balajibiryani", "version": "1.0.0"})
+    parsed = urlparse(settings.database_url)
+    database = {
+        "source": settings.database_source,
+        "driver": parsed.scheme,
+        "host": parsed.hostname,
+        "name": Path(parsed.path).name if parsed.path else None,
+    }
+    return ok(
+        {
+            "status": "ok",
+            "service": "balajibiryani",
+            "version": "1.0.0",
+            "environment": settings.environment,
+            "database": database,
+        }
+    )

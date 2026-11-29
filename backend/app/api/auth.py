@@ -9,12 +9,13 @@ from email.message import EmailMessage
 
 import jwt
 from fastapi import APIRouter, Body, Depends, Request
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from app.config import settings, DEFAULT_CONFIGS
 from app.db import get_db
 from app.errors import AppError, ok
-from app.models import Role, User, UserRole
+from app.models import Role, User, UserRole, Verification
 from app.schemas import (
     DeleteRequestIn,
     LoginIn,
@@ -50,6 +51,7 @@ from app.services import (
     jdumps,
     serialize_user,
     ensure_restaurant_for_owner,
+    ensure_verification_for_owner,
     utcnow,
 )
 
@@ -72,17 +74,21 @@ def _role(db: Session, name: str) -> Role:
 
 
 def _find_user(db: Session, value: str) -> User | None:
+    identity = (value or "").strip().lower()
     return db.query(User).filter(
-        (User.username == value.lower()) | (User.email == value)
+        (User.username == identity) | (func.lower(User.email) == identity)
     ).first()
 
 
 @router.post("/auth/register")
 def register(payload: RegisterIn, db: Session = Depends(get_db)):
     username = payload.username.lower()
+    email = payload.email.strip().lower() if payload.email else None
     check_rate_limit(f"register:{username}", 10, 300)
     if db.query(User).filter(User.username == username).first():
         raise AppError("USERNAME_TAKEN", "That username is already taken. Try a spicier one.", 409)
+    if email and db.query(User).filter(func.lower(User.email) == email).first():
+        raise AppError("EMAIL_TAKEN", "That email is already registered. Try logging in instead.", 409)
     min_len = int(get_config(db, "auth.min_password_length", 8))
     if len(payload.password) < min_len:
         raise AppError(
@@ -92,7 +98,7 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
     user = User(
         public_id=str(uuid.uuid4()),
         username=username,
-        email=payload.email,
+        email=email,
         phone=payload.phone,
         full_name=payload.full_name or (payload.restaurant_name if payload.role == "restaurant" else None),
         password_hash=hash_password(payload.password),
@@ -108,13 +114,21 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
             user,
             payload.restaurant_name,
             phone=payload.phone,
-            email=payload.email,
+            email=email,
             address_line=payload.address_line,
             city=payload.city,
             pincode=payload.pincode,
         )
     else:
         db.add(UserRole(user_id=user.id, role_id=_role(db, role_name).id))
+    if payload.role in {"restaurant", "delivery"}:
+        ensure_verification_for_owner(
+            db,
+            user,
+            "RESTAURANT" if payload.role == "restaurant" else "DELIVERY",
+            "RESTAURANT_REGISTRATION" if payload.role == "restaurant" else "IDENTITY_PROOF",
+            documents=payload.documents,
+        )
     db.commit()
     tokens = issue_tokens(db, user)
     data = {"user": serialize_user(user, db), **tokens}
@@ -123,11 +137,15 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)):
 
 @router.post("/auth/login")
 def login(payload: LoginIn, request: Request, db: Session = Depends(get_db)):
-    check_rate_limit(f"login:{payload.username.lower()}", 10, 60)
     user = _find_user(db, payload.username)
     if user is not None:
         ensure_not_locked(user)
     if user is None or not verify_password(payload.password, user.password_hash):
+        # Successful logins must never consume the retry budget; only wrong
+        # credentials do. The client address keeps one typo-prone device from
+        # exhausting the shared username bucket.
+        client_host = request.client.host if request.client else "unknown"
+        check_rate_limit(f"login:{payload.username.lower()}:{client_host}", 10, 60)
         if user is not None:
             record_failed_login(user, db)
         raise AppError("INVALID_CREDENTIALS", "Those credentials didn't match. Check and try again.", 401)
@@ -175,8 +193,17 @@ def refresh(request: Request, payload: RefreshIn | None = Body(default=None), db
 
 
 @router.post("/auth/logout")
-def logout(request: Request, user: CurrentUser, db: Session = Depends(get_db)):
-    revoke_refresh(db, user.id, refresh_token_from_request(request))
+def logout(
+    request: Request,
+    user: CurrentUser,
+    payload: RefreshIn | None = Body(default=None),
+    db: Session = Depends(get_db),
+):
+    # Android sends the refresh token in the body; the web admin uses a cookie.
+    # Revoke only the presented session so logging out one device does not
+    # sign out every other device.
+    token = (payload.refresh if payload else None) or refresh_token_from_request(request)
+    revoke_refresh(db, user.id, token)
     response = ok(None, 204)
     response.delete_cookie("balajibiryani_admin_token")
     response.delete_cookie("balajibiryani_admin_refresh")

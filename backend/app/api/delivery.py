@@ -32,6 +32,7 @@ from app.security import CurrentUser, require_approved, role_names
 from app.services import (
     audit as write_audit,
     create_payout,
+    ensure_verification_for_owner,
     jdumps,
     jloads,
     model_dict,
@@ -72,23 +73,19 @@ async def register_delivery(request: Request, user: CurrentUser, db: Session = D
     documents = list(payload.documents or [])
     if payload.document_path and payload.document_path not in documents:
         documents.append(payload.document_path)
-    if documents:
-        note = payload.vehicle_type or ""
-        if payload.vehicle_number:
-            note = f"{note} · {payload.vehicle_number}".strip(" ·")
-        if payload.city:
-            note = f"{note} · {payload.city}".strip(" ·")
-        db.add(
-            Verification(
-                user_id=user.id,
-                entity_type="DELIVERY",
-                document_type=payload.document_type or "IDENTITY_PROOF",
-                document_path=",".join(documents),
-                status="PENDING",
-                submitted_at=utcnow(),
-                note=note or None,
-            )
-        )
+    note = payload.vehicle_type or ""
+    if payload.vehicle_number:
+        note = f"{note} · {payload.vehicle_number}".strip(" ·")
+    if payload.city:
+        note = f"{note} · {payload.city}".strip(" ·")
+    ensure_verification_for_owner(
+        db,
+        user,
+        "DELIVERY",
+        payload.document_type or "IDENTITY_PROOF",
+        documents=documents,
+        note=note or None,
+    )
     db.commit()
     write_audit(db, request, user, "register", "delivery", user.id, {"documents": len(payload.documents or [])})
     return ok({"user": {"id": user.id, "full_name": user.full_name, "phone": user.phone}, "pending_verification": True}, 201)
@@ -111,6 +108,7 @@ def delivery_me(user: CurrentUser, db: Session = Depends(get_db)):
             "phone": user.phone,
             "is_online": user.delivery_online,
             "is_approved": user.is_approved,
+            "approval_status": "APPROVED" if user.is_approved else "PENDING",
             "verifications": [model_dict(row) for row in verifications],
         }
     )

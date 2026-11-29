@@ -122,6 +122,14 @@ class Settings:
     smtp_from: str = field(default_factory=lambda: _env("BALAJI_SMTP_FROM", "noreply@balajibiryani.local"))
 
     @property
+    def database_source(self) -> str:
+        if _env("BALAJI_DATABASE_URL"):
+            return "BALAJI_DATABASE_URL"
+        if _env("DATABASE_URL"):
+            return "DATABASE_URL"
+        return "sqlite-default"
+
+    @property
     def is_prod(self) -> bool:
         return self.environment.strip().lower() in {"prod", "production", "live"}
 

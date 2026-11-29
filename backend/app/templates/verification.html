@@ -30,11 +30,21 @@
 <script>
 const CAN_RESTAURANTS = {{ can_restaurants|default(true)|tojson }};
 const CAN_PARTNERS = {{ can_partners|default(false)|tojson }};
+const VIEW_RESTAURANTS = {{ view_restaurants|default(true)|tojson }};
+const VIEW_PARTNERS = {{ view_partners|default(false)|tojson }};
 let pendingRestaurants = [];
 
+function showLoadError(id, countId, error) {
+  const el = document.getElementById(id);
+  const message = (error && error.message) ? error.message : 'The queue could not be loaded.';
+  if (el) el.innerHTML = '<div class="empty"><strong>Could not load this queue.</strong><br>' + esc(message)
+    + '<br><button class="btn tiny ghost" onclick="load()">Try again</button></div>';
+  setText(countId, 'Error');
+}
+
 function loadRestaurants() {
-  if (!CAN_RESTAURANTS) {
-    document.getElementById('restaurants').innerHTML = '<div class="empty">You need restaurants.manage permission to review restaurants.</div>';
+  if (!VIEW_RESTAURANTS) {
+    document.getElementById('restaurants').innerHTML = '<div class="empty">You need restaurants.view permission to review restaurants.</div>';
     setText('restaurantCount', 'Locked');
     return;
   }
@@ -52,12 +62,12 @@ function loadRestaurants() {
         {label:'Decline', cls:'btn tiny danger-ghost', fn:() => askDecline(row.name || ('Restaurant #' + row.id), note => sendVerify('restaurant', row.id, false, note))}
       ]
     });
-  }).catch(friendlyError);
+  }).catch(e => { showLoadError('restaurants', 'restaurantCount', e); friendlyError(e); });
 }
 
 function loadPartners() {
-  if (!CAN_PARTNERS) {
-    document.getElementById('partners').innerHTML = '<div class="empty">You need partners.manage permission to review delivery partners.</div>';
+  if (!VIEW_PARTNERS) {
+    document.getElementById('partners').innerHTML = '<div class="empty">You need partners.view permission to review delivery partners.</div>';
     setText('partnerCount', 'Locked');
     return;
   }
@@ -75,7 +85,7 @@ function loadPartners() {
         {label:'Decline', cls:'btn tiny danger-ghost', fn:() => askDecline(row.username || ('Partner #' + row.id), note => sendVerify('partner', row.id, false, note))}
       ]
     });
-  }).catch(friendlyError);
+  }).catch(e => { showLoadError('partners', 'partnerCount', e); friendlyError(e); });
 }
 
 function loadDocuments() {
@@ -98,7 +108,7 @@ function loadDocuments() {
         ];
       }
     });
-  }).catch(friendlyError);
+  }).catch(e => { showLoadError('documents', 'documentCount', e); friendlyError(e); });
 }
 
 function targetForDocument(row) {

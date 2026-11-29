@@ -27,6 +27,7 @@ from app.models import (
     Refund,
     Restaurant,
     User,
+    Verification,
 )
 from app.security import effective_permissions, primary_role, role_names
 
@@ -560,6 +561,54 @@ def slugify(name: str) -> str:
     while "--" in base:
         base = base.replace("--", "-")
     return base or "restaurant"
+
+
+def ensure_verification_for_owner(
+    db: Session,
+    user: User,
+    entity_type: str,
+    document_type: str,
+    documents: list[str] | None = None,
+    note: str | None = None,
+) -> Verification:
+    """Create or update one PENDING application row so the admin queue sees it.
+
+    Registration and the later document-submission endpoints call this with the
+    same entity_type; a resubmission updates the existing pending row instead of
+    creating a duplicate. Rejected/approved rows are intentionally left alone so
+    a new submission starts a fresh review.
+    """
+    clean_documents = [value for value in (documents or []) if value]
+    row = (
+        db.query(Verification)
+        .filter(
+            Verification.user_id == user.id,
+            Verification.entity_type == entity_type,
+            Verification.status == "PENDING",
+        )
+        .order_by(Verification.id.desc())
+        .first()
+    )
+    if row is None:
+        row = Verification(
+            user_id=user.id,
+            entity_type=entity_type,
+            document_type=document_type,
+            document_path=",".join(clean_documents) or None,
+            status="PENDING",
+            note=note,
+            submitted_at=utcnow(),
+        )
+        db.add(row)
+        db.flush()
+        return row
+    if clean_documents:
+        existing = [part for part in (row.document_path or "").split(",") if part]
+        merged = existing + [part for part in clean_documents if part not in existing]
+        row.document_path = ",".join(merged)[:600]
+    if note and note not in (row.note or ""):
+        row.note = note
+    return row
 
 
 def ensure_restaurant_for_owner(db: Session, user: User, name: str, **fields: Any) -> Restaurant:

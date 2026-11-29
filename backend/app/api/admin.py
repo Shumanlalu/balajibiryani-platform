@@ -155,7 +155,12 @@ def _resource(resource: str, user: User, write: bool = False) -> tuple[Any, str,
     if spec is None:
         raise AppError("NOT_FOUND", "No such admin resource. Check the map on the wall.", 404)
     model, view_perm, write_perm = spec
-    if not has_permission(user, write_perm if write else view_perm, "*"):
+    allowed = has_permission(user, write_perm if write else view_perm, "*")
+    if not write and not allowed:
+        # A reviewer with manage rights can also read the same list. This keeps
+        # the verification queue usable without granting any new write access.
+        allowed = has_permission(user, write_perm, "*")
+    if not allowed:
         raise AppError("FORBIDDEN", "You don't have access to this admin section.", 403)
     return model, view_perm, write_perm
 
@@ -439,6 +444,105 @@ def admin_refund(
 # ---------------------------------------------------------------------------
 # Verification / roles / users
 # ---------------------------------------------------------------------------
+USER_PROTECTED_COLUMNS = {
+    "id",
+    "public_id",
+    "password_hash",
+    "failed_attempts",
+    "locked_until",
+    "mfa_secret",
+    "mfa_enabled",
+    "deleted_at",
+    "created_at",
+    "updated_at",
+}
+
+
+def _review_verifications(
+    db: Session,
+    entity_type: str,
+    user_id: int | None,
+    approve: bool,
+    note: str | None,
+    reviewer_id: int,
+) -> None:
+    """Apply one decision to every pending row and keep a review reason."""
+    if not user_id:
+        return
+    status = "APPROVED" if approve else "REJECTED"
+    rows = (
+        db.query(Verification)
+        .filter(
+            Verification.entity_type == entity_type,
+            Verification.user_id == user_id,
+            Verification.status == "PENDING",
+        )
+        .all()
+    )
+    if not rows:
+        db.add(
+            Verification(
+                user_id=user_id,
+                entity_type=entity_type,
+                document_type="RESTAURANT_REGISTRATION" if entity_type == "RESTAURANT" else "IDENTITY_PROOF",
+                status=status,
+                note=note,
+                reviewed_by=reviewer_id,
+                reviewed_at=utcnow(),
+                submitted_at=utcnow(),
+            )
+        )
+        return
+    for row in rows:
+        row.status = status
+        row.reviewed_by = reviewer_id
+        row.reviewed_at = utcnow()
+        if not note:
+            continue
+        # Delivery rows carry submission metadata in note; keep it alongside
+        # the review reason instead of silently overwriting it.
+        if entity_type == "DELIVERY" and row.note and row.note != note:
+            row.note = f"{row.note} · Review: {note}"
+        else:
+            row.note = note
+
+
+def _sync_generic_approval(
+    db: Session, resource: str, row: Any, changes: dict[str, Any], reviewer_id: int
+) -> None:
+    """Keep entity status, account activation and verification rows consistent."""
+    if resource == "restaurants" and "approval_status" in changes:
+        approved = str(changes["approval_status"]).upper() == "APPROVED"
+        if row.owner_user_id:
+            owner = db.get(User, row.owner_user_id)
+            if owner:
+                owner.is_approved = approved
+        _review_verifications(
+            db, "RESTAURANT", row.owner_user_id, approved, changes.get("note") or None, reviewer_id
+        )
+    elif resource in {"users", "partners"} and "is_approved" in changes:
+        if "DELIVERY_PARTNER" in role_names(row):
+            approved = bool(changes["is_approved"])
+            _review_verifications(
+                db, "DELIVERY", row.id, approved, changes.get("note") or None, reviewer_id
+            )
+    elif resource == "verifications" and "status" in changes:
+        approved = str(changes["status"]).upper() == "APPROVED"
+        note = changes.get("note") or None
+        if row.entity_type == "RESTAURANT" and row.user_id:
+            restaurant = db.query(Restaurant).filter(Restaurant.owner_user_id == row.user_id).first()
+            if restaurant:
+                restaurant.approval_status = "APPROVED" if approved else "REJECTED"
+                restaurant.verified_at = utcnow() if approved else None
+            owner = db.get(User, row.user_id)
+            if owner:
+                owner.is_approved = approved
+        elif row.entity_type == "DELIVERY" and row.user_id:
+            partner = db.get(User, row.user_id)
+            if partner:
+                partner.is_approved = approved
+
+
 @router.post("/admin/restaurants/{restaurant_id}/verify")
 def verify_restaurant(
     restaurant_id: int,
@@ -456,17 +560,18 @@ def verify_restaurant(
         owner = db.get(User, restaurant.owner_user_id)
         if owner:
             owner.is_approved = bool(payload.approve)
-    for verification in (
-        db.query(Verification)
-        .filter(Verification.entity_type == "RESTAURANT", Verification.note.is_(None))
-        .all()
-    ):
-        if verification.user_id == restaurant.owner_user_id:
-            verification.status = "APPROVED" if payload.approve else "REJECTED"
-            verification.reviewed_by = user.id
-            verification.reviewed_at = utcnow()
-            verification.note = payload.note
-    audit(db, request, user, "verify", "restaurants", restaurant.id, {"approve": payload.approve})
+    _review_verifications(
+        db, "RESTAURANT", restaurant.owner_user_id, bool(payload.approve), payload.note, user.id
+    )
+    audit(
+        db,
+        request,
+        user,
+        "verify",
+        "restaurants",
+        restaurant.id,
+        {"approve": payload.approve, "note": payload.note},
+    )
     db.commit()
     return ok(serialize_restaurant(restaurant, detailed=True))
 
@@ -483,17 +588,18 @@ def verify_partner(
     if partner is None or "DELIVERY_PARTNER" not in role_names(partner):
         raise AppError("NOT_FOUND", "That delivery partner doesn't exist.", 404)
     partner.is_approved = bool(payload.approve)
-    for verification in (
-        db.query(Verification)
-        .filter(Verification.entity_type == "DELIVERY", Verification.user_id == partner.id)
-        .all()
-    ):
-        verification.status = "APPROVED" if payload.approve else "REJECTED"
-        verification.reviewed_by = user.id
-        verification.reviewed_at = utcnow()
-        if payload.note:
-            verification.note = payload.note
-    audit(db, request, user, "verify", "partners", partner.id, {"approve": payload.approve})
+    _review_verifications(
+        db, "DELIVERY", partner.id, bool(payload.approve), payload.note, user.id
+    )
+    audit(
+        db,
+        request,
+        user,
+        "verify",
+        "partners",
+        partner.id,
+        {"approve": payload.approve, "note": payload.note},
+    )
     db.commit()
     return ok(serialize_user(partner, db))
 
@@ -964,10 +1070,16 @@ def admin_create(
         raise AppError("CREATE_NOT_ALLOWED", "This resource is created through its own workflow.", 405)
     allowed = {column.name for column in model.__table__.columns}
     data: dict[str, Any] = dict(payload)
-    if resource == "users":
+    if resource in {"users", "partners"}:
         password = data.pop("password", None)
         if password:
             data["password_hash"] = hash_password(password)
+        if data.get("username"):
+            data["username"] = str(data["username"]).strip().lower()
+        if data.get("email"):
+            data["email"] = str(data["email"]).strip().lower()
+        data = {key: value for key, value in data.items() if key not in USER_PROTECTED_COLUMNS}
+    if resource == "users":
         data.setdefault("public_id", __import__("uuid").uuid4().hex)
     if resource == "configs":
         key = data.pop("key", None)
@@ -1003,16 +1115,23 @@ def admin_patch(
     if row is None:
         raise AppError("NOT_FOUND", "That item isn't in the system.", 404)
     allowed = {column.name for column in model.__table__.columns}
+    protected = USER_PROTECTED_COLUMNS if resource in {"users", "partners"} else set()
     changes: dict[str, Any] = {}
     for key, value in payload.items():
-        if key == "password" and resource == "users":
+        if key == "password" and resource in {"users", "partners"}:
             changes["password_hash"] = hash_password(str(value))
         elif key == "value" and resource == "configs":
             changes["value_json"] = json.dumps(value, ensure_ascii=False, default=str)
-        elif key in allowed and key not in ("id", "key"):
+        elif key in allowed and key not in ("id", "key") and key not in protected:
             changes[key] = value
+    if resource in {"users", "partners"}:
+        if changes.get("username"):
+            changes["username"] = str(changes["username"]).strip().lower()
+        if changes.get("email"):
+            changes["email"] = str(changes["email"]).strip().lower()
     for key, value in changes.items():
         setattr(row, key, value)
+    _sync_generic_approval(db, resource, row, changes, user.id)
     audit(db, request, user, "update", resource, item_id, changes)
     db.commit()
     return ok(_serialize(db, resource, row))

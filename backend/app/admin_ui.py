@@ -269,7 +269,7 @@ async def login_submit(
     if payload.get("mfa_required") and not mfa_code:
         return RedirectResponse("/admin/login?error=" + "mfa_required", status_code=303)
     response = RedirectResponse("/admin", status_code=303)
-    response.set_cookie("balajibiryani_admin_token", payload.get("access", ""), httponly=True, samesite="lax", max_age=3600, path="/")
+    response.set_cookie("balajibiryani_admin_token", payload.get("access", ""), httponly=True, samesite="lax", max_age=settings.access_token_minutes * 60, path="/")
     response.set_cookie("balajibiryani_admin_refresh", payload.get("refresh", ""), httponly=True, samesite="lax", max_age=30 * 24 * 3600, path="/")
     return response
 
@@ -304,7 +304,7 @@ async def refresh_token(request: Request):
         return RedirectResponse("/admin/login", status_code=303)
     payload = resp.json().get("data") or {}
     response = RedirectResponse(request.headers.get("referer", "/admin"), status_code=303)
-    response.set_cookie("balajibiryani_admin_token", payload.get("access", ""), httponly=True, samesite="lax", max_age=3600, path="/")
+    response.set_cookie("balajibiryani_admin_token", payload.get("access", ""), httponly=True, samesite="lax", max_age=settings.access_token_minutes * 60, path="/")
     if payload.get("refresh"):
         response.set_cookie("balajibiryani_admin_refresh", payload.get("refresh", ""), httponly=True, samesite="lax", max_age=30 * 24 * 3600, path="/")
     return response
@@ -329,6 +329,8 @@ async def section_page(request: Request, section: str):
         if section == "verification":
             context["can_restaurants"] = _can(me, "restaurants.manage")
             context["can_partners"] = _can(me, "partners.manage")
+            context["view_restaurants"] = _can(me, "restaurants.view") or context["can_restaurants"]
+            context["view_partners"] = _can(me, "partners.view") or context["can_partners"]
         return _page(request, section, context)
     cfg = SECTIONS.get(section)
     if not cfg:

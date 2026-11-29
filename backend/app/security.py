@@ -32,13 +32,18 @@ LOCKOUT_MINUTES = 15
 # ---------------------------------------------------------------------------
 # Passwords
 # ---------------------------------------------------------------------------
+def _password_bytes(password: str) -> bytes:
+    """bcrypt silently truncates at 72 bytes; do it explicitly on both sides."""
+    return password.encode("utf-8")[:72]
+
+
 def hash_password(password: str) -> str:
-    return bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode("ascii")
+    return bcrypt.hashpw(_password_bytes(password), bcrypt.gensalt()).decode("ascii")
 
 
 def verify_password(password: str, password_hash: str) -> bool:
     try:
-        return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("ascii"))
+        return bcrypt.checkpw(_password_bytes(password), password_hash.encode("ascii"))
     except (ValueError, TypeError):
         return False
 
@@ -340,9 +345,14 @@ def ensure_not_locked(user: User) -> None:
 
 
 def record_failed_login(user: User, db: Session) -> None:
+    now = _now().replace(tzinfo=None)
+    # Old failures must not accumulate forever and lock an account on one typo.
+    if user.locked_until and user.locked_until <= now:
+        user.locked_until = None
+        user.failed_attempts = 0
     user.failed_attempts = (user.failed_attempts or 0) + 1
     if user.failed_attempts >= MAX_LOGIN_FAILURES:
-        user.locked_until = (_now() + timedelta(minutes=LOCKOUT_MINUTES)).replace(tzinfo=None)
+        user.locked_until = now + timedelta(minutes=LOCKOUT_MINUTES)
         user.failed_attempts = 0
     db.commit()
 

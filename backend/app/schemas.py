@@ -31,6 +31,11 @@ class RegisterIn(InModel):
             raise ValueError("username must not contain whitespace")
         return value.lower()
 
+    @field_validator("email")
+    @classmethod
+    def clean_email(cls, value: str | None) -> str | None:
+        return value.strip().lower() if value else None
+
 
 class LoginIn(InModel):
     username: str

@@ -129,9 +129,8 @@ public final class DashboardActivity extends ApiActivity {
         }, parts -> {
             JSONObject me = Json.object(parts[0]);
             statusBox.removeAllViews();
-            String status = Json.str(me, "approval_status", "status", "verification_status");
-            approved = "APPROVED".equalsIgnoreCase(status)
-                    || (!status.isEmpty() && Json.bool(me, "is_approved"));
+            approved = Json.bool(me, "is_approved", "approved");
+            String status = approved ? "APPROVED" : "PENDING";
             statusBox.addView(Ui.text(this, Json.str(me, "full_name", "username", "Partner"), 20, true,
                     getResources().getColor(com.balajibiryani.core.R.color.bb_ink)));
             statusBox.addView(Ui.text(this, "Verification: " + (status.isEmpty() ? "PENDING" : status), 15, true,

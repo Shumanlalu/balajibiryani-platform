@@ -52,6 +52,7 @@ from app.security import (
 from app.services import (
     audit as write_audit,
     ensure_restaurant_for_owner,
+    ensure_verification_for_owner,
     get_config,
     jloads,
     model_dict,
@@ -129,17 +130,13 @@ async def register_restaurant(request: Request, user: CurrentUser, db: Session =
     documents = list(payload.documents or [])
     if payload.document_path and payload.document_path not in documents:
         documents.append(payload.document_path)
-    if documents:
-        db.add(
-            Verification(
-                user_id=user.id,
-                entity_type="RESTAURANT",
-                document_type=payload.document_type or "RESTAURANT_REGISTRATION",
-                document_path=",".join(documents),
-                status="PENDING",
-                submitted_at=utcnow(),
-            )
-        )
+    ensure_verification_for_owner(
+        db,
+        user,
+        "RESTAURANT",
+        payload.document_type or "RESTAURANT_REGISTRATION",
+        documents=documents,
+    )
     db.commit()
     write_audit(db, request, user, "register", "restaurants", restaurant.id, {"name": restaurant.name})
     return ok(serialize_restaurant(restaurant, detailed=True), 201)
