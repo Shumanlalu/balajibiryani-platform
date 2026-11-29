@@ -30,12 +30,17 @@
 (async function () {
   const err = friendlyError;
   try {
-    const [dash, orders, audit] = await Promise.all([
+    // Each widget is independent: a user without orders.view or audit.view
+    // must still see the dashboard cards they are allowed to see.
+    const [dashR, ordersR, auditR] = await Promise.allSettled([
       api('/api/v1/admin/dashboard'),
       api('/api/v1/admin/orders?limit=8'),
       api('/api/v1/admin/audit?limit=8')
     ]);
-    const d = dash.data || {}, o = unwrap(orders), a = unwrap(audit);
+    if (dashR.status === 'rejected') throw dashR.reason;
+    const d = (dashR.value.data) || {};
+    const o = ordersR.status === 'fulfilled' ? (unwrap(ordersR.value) || []) : [];
+    const a = auditR.status === 'fulfilled' ? (unwrap(auditR.value) || []) : [];
     const pending = d.pending_orders ?? d.pending ?? (Array.isArray(o) ? o.filter(x => x.status === 'PENDING_APPROVAL').length : '—');
     setText('statPending', pending);
     setText('statDelivered', d.delivered_today ?? '—');

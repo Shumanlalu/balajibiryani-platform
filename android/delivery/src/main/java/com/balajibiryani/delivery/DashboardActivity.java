@@ -119,24 +119,33 @@ public final class DashboardActivity extends ApiActivity {
     }
 
     private void load() {
-        runApi(() -> {
-            JSONObject me = Json.object(ApiClient.get(this).get("/delivery/me"));
-            Object offers = ApiClient.get(this).get(ApiClient.query("/delivery/assignments",
-                    "status", "OFFERED", "limit", "20"));
-            Object active = ApiClient.get(this).get(ApiClient.query("/delivery/assignments",
-                    "status", "ACCEPTED", "limit", "20"));
-            return new Object[]{me, offers, active};
-        }, parts -> {
-            JSONObject me = Json.object(parts[0]);
+        // Status is readable before approval; assignment APIs are not.
+        runApi(() -> ApiClient.get(this).get("/delivery/mine/status"), payload -> {
+            JSONObject me = Json.object(payload);
             statusBox.removeAllViews();
             approved = Json.bool(me, "is_approved", "approved");
-            String status = approved ? "APPROVED" : "PENDING";
+            String status = Json.str(me, "approval_status", approved ? "APPROVED" : "PENDING");
             statusBox.addView(Ui.text(this, Json.str(me, "full_name", "username", "Partner"), 20, true,
                     getResources().getColor(com.balajibiryani.core.R.color.bb_ink)));
-            statusBox.addView(Ui.text(this, "Verification: " + (status.isEmpty() ? "PENDING" : status), 15, true,
+            statusBox.addView(Ui.text(this, "Verification: " + status, 15, true,
                     getResources().getColor(approved ? com.balajibiryani.core.R.color.bb_green
                             : com.balajibiryani.core.R.color.bb_orange_dark)));
-            Ui.addPair(this, statusBox, "Vehicle", Json.str(me, "vehicle_type", "vehicle_number"));
+            String vehicle = Json.str(me, "vehicle_type", "vehicle_number");
+            if (vehicle.isEmpty()) {
+                org.json.JSONArray rows = Json.array(me.opt("verifications"));
+                for (JSONObject row : Json.objects(rows)) {
+                    String note = Json.str(row, "note");
+                    if (!note.isEmpty()) { vehicle = note; break; }
+                }
+            }
+            if (!vehicle.isEmpty()) Ui.addPair(this, statusBox, "Vehicle", vehicle);
+            for (JSONObject row : Json.objects(me.opt("verifications"))) {
+                String note = Json.str(row, "note");
+                String state = Json.str(row, "status");
+                if (!note.isEmpty() && ("REJECTED".equalsIgnoreCase(state) || "DECLINED".equalsIgnoreCase(state))) {
+                    Ui.addPair(this, statusBox, "Review note", note);
+                }
+            }
             settingSwitch = true;
             onlineSwitch.setChecked(Json.bool(me, "is_online", "online"));
             settingSwitch = false;
@@ -151,11 +160,22 @@ public final class DashboardActivity extends ApiActivity {
                 onlineSwitch.setVisibility(View.VISIBLE);
                 offersBox.setVisibility(View.VISIBLE);
                 activeBox.setVisibility(View.VISIBLE);
-                renderAssignments(offersBox, parts[1], true);
-                renderAssignments(activeBox, parts[2], false);
+                loadAssignments();
             }
             showGuide(guideSteps(), new View[]{onlineSwitch, offersBox, root}, () -> {});
         }, this::load);
+    }
+
+    private void loadAssignments() {
+        runQuiet(() -> new Object[]{
+                ApiClient.get(this).get(ApiClient.query("/delivery/assignments",
+                        "status", "OFFERED", "limit", "20")),
+                ApiClient.get(this).get(ApiClient.query("/delivery/assignments",
+                        "status", "ACCEPTED", "limit", "20"))},
+                parts -> {
+                    renderAssignments(offersBox, parts[0], true);
+                    renderAssignments(activeBox, parts[1], false);
+                });
     }
 
     private void renderAssignments(LinearLayout box, Object payload, boolean offered) {

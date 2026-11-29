@@ -134,18 +134,23 @@ public final class DashboardActivity extends ApiActivity {
             body.put("field", field);
             body.put("value", value);
             runApi(() -> ApiClient.get(this).post("/restaurant/mine/toggle", body),
-                    result -> toast("Updated."), () -> toggleField(field, value));
+                    result -> toast("Updated."), this::load);
         } catch (Exception e) {
             showFriendlyError(com.balajibiryani.core.AppError.friendly("Could not change that setting."), null);
         }
     }
 
     private void load() {
-        runApi(() -> ApiClient.get(this).get("/restaurant/mine"), data -> {
-            JSONObject restaurant = Json.object(data);
+        // The status endpoint is intentionally available before approval so a
+        // pending owner sees their real verification state instead of a 403.
+        runApi(() -> ApiClient.get(this).get("/restaurant/mine/status"), data -> {
+            JSONObject statusPayload = Json.object(data);
+            JSONObject restaurant = Json.object(statusPayload.opt("restaurant"));
             statusBox.removeAllViews();
-            String status = Json.str(restaurant, "approval_status", "verification_status");
-            approved = "APPROVED".equalsIgnoreCase(status);
+            String status = Json.str(statusPayload, "approval_status", "verification_status");
+            Object approvedFlag = statusPayload.opt("account_approved");
+            approved = "APPROVED".equalsIgnoreCase(status)
+                    && (approvedFlag == null || Json.bool(approvedFlag));
             statusBox.addView(Ui.text(this, Json.str(restaurant, "name", "restaurant_name"), 20, true,
                     getResources().getColor(com.balajibiryani.core.R.color.bb_ink)));
             statusBox.addView(Ui.text(this, "Approval: " + (status.isEmpty() ? "PENDING" : status), 15, true,
@@ -153,20 +158,32 @@ public final class DashboardActivity extends ApiActivity {
                             : com.balajibiryani.core.R.color.bb_orange_dark)));
             Ui.addPair(this, statusBox, "City", Json.str(restaurant, "city"));
             Ui.addPair(this, statusBox, "Cuisine", Json.str(restaurant, "description"));
+            JSONArray verifications = Json.array(statusPayload.opt("verifications"));
+            for (JSONObject verification : Json.objects(verifications)) {
+                String note = Json.str(verification, "note");
+                if (!note.isEmpty()) Ui.addPair(this, statusBox, "Review note", note);
+            }
             if (!approved) {
                 operationsBox.setVisibility(View.GONE);
                 statusBox.addView(Ui.text(this,
-                        "Your restaurant is being verified. You can submit documents and get help, but kitchen tools unlock after approval.",
+                        "Your restaurant is being verified. Kitchen tools unlock after approval.",
                         14, false, getResources().getColor(com.balajibiryani.core.R.color.bb_muted)));
             } else {
                 operationsBox.setVisibility(View.VISIBLE);
-                setSwitch(openSwitch, Json.bool(restaurant, "is_open"));
-                setSwitch(pausedSwitch, Json.bool(restaurant, "is_paused"));
-                setSwitch(busySwitch, Json.bool(restaurant, "busy_mode"));
-                loadOrders();
+                loadApproved();
             }
             showGuideOnce();
         }, this::load);
+    }
+
+    private void loadApproved() {
+        runApi(() -> ApiClient.get(this).get("/restaurant/mine"), data -> {
+            JSONObject restaurant = Json.object(data);
+            setSwitch(openSwitch, Json.bool(restaurant, "is_open"));
+            setSwitch(pausedSwitch, Json.bool(restaurant, "is_paused"));
+            setSwitch(busySwitch, Json.bool(restaurant, "busy_mode"));
+            loadOrders();
+        }, null);
     }
 
     private void loadOrders() {

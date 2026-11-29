@@ -4,7 +4,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -78,6 +78,7 @@ def restaurant_menu(restaurant_id: int, db: Session = Depends(get_db)):
 
 def _serialize_item(item: Item) -> dict:
     data = model_dict(item)
+    data["category_name"] = item.category.name if item.category else ""
     data["customization_groups"] = [
         {
             **model_dict(group),
@@ -125,14 +126,34 @@ def support_config(db: Session = Depends(get_db)):
     )
 
 
+@router.get("/legal")
+def legal_documents(db: Session = Depends(get_db)):
+    """Public legal content configured by the owner in System Settings."""
+    return ok(
+        {
+            "terms_html": str(get_config(db, "privacy.terms_html", "") or ""),
+            "privacy_html": str(get_config(db, "privacy.privacy_html", "") or ""),
+            "retention_days": int(get_config(db, "privacy.retention_days", 365) or 365),
+        }
+    )
+
+
 @router.get("/audio/{event_code}")
 def stream_audio(event_code: str, db: Session = Depends(get_db)):
     asset = db.query(AudioAsset).filter(AudioAsset.event_code == event_code).first()
     if asset is None or not asset.is_enabled:
         raise AppError("NOT_FOUND", "That sound went missing. Check the audio library.", 404)
+    if asset.file_path.startswith(("http://", "https://")):
+        from app.uploads import read_stored_file
+
+        return Response(read_stored_file(asset.file_path), media_type=asset.mime)
+    root = settings.upload_dir.resolve()
     path = Path(asset.file_path)
-    if not path.is_absolute():
-        path = settings.upload_dir / path
+    path = (path if path.is_absolute() else root / path).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError:
+        raise AppError("NOT_FOUND", "That sound went missing. Check the audio library.", 404)
     if not path.is_file():
         raise HTTPException(status_code=404, detail="Audio file missing")
     return FileResponse(path, media_type=asset.mime, filename=path.name)

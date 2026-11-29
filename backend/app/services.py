@@ -466,10 +466,20 @@ def create_refund(
     status: str = "COMPLETED",
 ) -> Refund:
     payment = next((p for p in order.payments if p.status in ("PAID", "PENDING")), None)
+    already = (
+        db.query(func.coalesce(func.sum(Refund.amount_cents), 0))
+        .filter(Refund.order_id == order.id, Refund.status == "COMPLETED")
+        .scalar()
+        or 0
+    )
+    refundable = (payment.amount_cents if payment is not None else order.total_cents) - int(already)
+    amount = min(max(0, int(amount_cents)), max(0, refundable))
+    if amount <= 0:
+        raise AppError("REFUND_EXCEEDED", "This order has already been fully refunded.", 409)
     refund = Refund(
         order_id=order.id,
         payment_id=payment.id if payment else None,
-        amount_cents=max(0, int(amount_cents)),
+        amount_cents=amount,
         status=status,
         reason=reason,
         reference=f"RFD-{secrets.token_hex(5).upper()}",
@@ -477,8 +487,9 @@ def create_refund(
     )
     db.add(refund)
     if payment is not None and status == "COMPLETED":
-        payment.status = "REFUNDED"
-        order.payment_status = "REFUNDED"
+        new_status = "REFUNDED" if amount >= refundable else "PARTIALLY_REFUNDED"
+        payment.status = new_status
+        order.payment_status = new_status.lower()
     db.flush()
     return refund
 
@@ -612,8 +623,21 @@ def ensure_verification_for_owner(
 
 
 def ensure_restaurant_for_owner(db: Session, user: User, name: str, **fields: Any) -> Restaurant:
-    """Create a draft restaurant once; idempotent for onboarding retry."""
-    existing = next((link.restaurant for link in user.user_roles if link.restaurant), None)
+    """Create a draft restaurant once; idempotent for onboarding retry.
+
+    Only a restaurant owned by this user may be updated. A staff member linked
+    to someone else's restaurant must not be able to overwrite its details.
+    """
+    existing = db.query(Restaurant).filter(Restaurant.owner_user_id == user.id).first()
+    if existing is None:
+        existing = next(
+            (
+                link.restaurant
+                for link in user.user_roles
+                if link.restaurant is not None and link.restaurant.owner_user_id == user.id
+            ),
+            None,
+        )
     if existing is not None:
         return existing
     slug = slugify(name)

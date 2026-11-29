@@ -28,6 +28,7 @@ public final class CartActivity extends ApiActivity {
     private Spinner paymentSpinner;
     private EditText couponField;
     private EditText noteField;
+    private JSONObject cart = new JSONObject();
     private JSONArray cartItems = new JSONArray();
     private JSONArray addresses = new JSONArray();
     private JSONObject quote = new JSONObject();
@@ -94,7 +95,7 @@ public final class CartActivity extends ApiActivity {
                         ApiClient.get(this).get("/cart"),
                         ApiClient.get(this).get("/addresses")},
                 parts -> {
-                    JSONObject cart = Json.object(parts[0]);
+                    cart = Json.object(parts[0]);
                     cartItems = cart.optJSONArray("items") != null ? cart.optJSONArray("items") : Json.array(parts[0]);
                     addresses = Json.array(parts[1]);
                     renderItems();
@@ -108,7 +109,7 @@ public final class CartActivity extends ApiActivity {
         itemsBox.removeAllViews();
         for (JSONObject item : Json.objects(cartItems)) {
             LinearLayout card = Ui.card(this);
-            String name = Json.str(item, "item_name", "name");
+            String name = Json.str(item, "name_snapshot", "item_name", "name");
             if (name.isEmpty()) name = "Item #" + Json.str(item, "item_id");
             card.addView(Ui.text(this, name, 15, true,
                     getResources().getColor(com.balajibiryani.core.R.color.bb_ink)));
@@ -138,14 +139,31 @@ public final class CartActivity extends ApiActivity {
         return addresses.optJSONObject(pos);
     }
 
+    private int cartRestaurantId() {
+        int id = Json.integer(cart, "restaurant_id");
+        if (id == 0 && !Json.objects(cartItems).isEmpty()) {
+            id = Json.integer(Json.objects(cartItems).get(0), "restaurant_id");
+        }
+        return id;
+    }
+
+    private JSONArray optionIds(JSONObject item) {
+        JSONArray out = new JSONArray();
+        for (JSONObject option : Json.objects(item.opt("options_json"))) {
+            int id = Json.integer(option, "id");
+            if (id > 0) out.put(id);
+        }
+        return out;
+    }
+
     private JSONArray quoteItems() {
         JSONArray out = new JSONArray();
         for (JSONObject item : Json.objects(cartItems)) {
             JSONObject line = new JSONObject();
             try {
-                line.put("item_id", item.opt("item_id"));
+                line.put("item_id", Json.integer(item, "item_id"));
                 line.put("quantity", Json.integer(item, "quantity", "qty"));
-                line.put("options", Json.array(item.opt("options_json")));
+                line.put("options", optionIds(item));
             } catch (Exception ignored) {}
             out.put(line);
         }
@@ -161,8 +179,7 @@ public final class CartActivity extends ApiActivity {
         try {
             JSONObject body = new JSONObject();
             body.put("code", code);
-            body.put("restaurant_id", Json.str(Json.objects(cartItems).isEmpty()
-                    ? new JSONObject() : Json.objects(cartItems).get(0), "restaurant_id"));
+            body.put("restaurant_id", cartRestaurantId());
             long subtotal = 0;
             for (JSONObject item : Json.objects(cartItems)) {
                 subtotal += Json.longValue(item.opt("unit_price_cents")) * Json.integer(item, "quantity", "qty");
@@ -189,8 +206,7 @@ public final class CartActivity extends ApiActivity {
             JSONObject addr = address();
             body.put("address_id", Json.str(addr, "id"));
             if (!couponCode.isEmpty()) body.put("coupon_code", couponCode);
-            body.put("restaurant_id", Json.str(Json.objects(cartItems).isEmpty()
-                    ? new JSONObject() : Json.objects(cartItems).get(0), "restaurant_id"));
+            body.put("restaurant_id", cartRestaurantId());
             body.put("items", quoteItems());
             runApi(() -> ApiClient.get(this).post("/orders/quote", body), result -> {
                 quote = Json.object(result);

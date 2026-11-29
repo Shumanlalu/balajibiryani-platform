@@ -20,10 +20,11 @@ public final class SupportTicketActivity extends ApiActivity {
 
     private void load() {
         String id = extra("id");
-        runApi(() -> new Object[]{
-                        ApiClient.get(this).get("/support/tickets/" + id),
-                        ApiClient.get(this).get("/support/tickets/" + id + "/messages")},
-                parts -> render(Json.object(parts[0]), parts[1]), this::load);
+        runApi(() -> ApiClient.get(this).get("/support/tickets/" + id),
+                part -> {
+                    JSONObject ticket = Json.object(part);
+                    render(ticket, ticket.opt("messages"));
+                }, this::load);
     }
 
     private void render(JSONObject ticket, Object messages) {

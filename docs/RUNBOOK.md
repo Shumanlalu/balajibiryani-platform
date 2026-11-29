@@ -48,7 +48,7 @@ Physical device: set `api_base_url` in each app's `res/values/strings.xml` to yo
 
 ## Backups
 
-In the web admin panel: **Backups → Create backup**. Files are written to `backend/data/backups/`.
+In the web admin panel: **Backups → Create backup**. Backups are stored in the `backups/` storage folder with private access (Vercel Blob in hosted environments, `backend/data/backups/` locally). Legacy files left under `backend/uploads/backups/` are no longer served by `/uploads` and can still be restored by their recorded path.
 
 Manual backup from PowerShell:
 
@@ -64,7 +64,7 @@ Better: use the admin API (`POST /api/v1/admin/backups`) which uses SQLite's onl
 2. Copy the chosen backup over `backend/data/balajibiryani.db` (keep the original as a safety copy).
 3. Start the server and sign in again — tokens remain valid only for their original user records.
 
-Or use **Backups → Restore** in the admin panel (it performs the same operation safely and logs it).
+Or use **Backups → Restore** in the admin panel. It validates the backup, keeps the current `audit_logs` and `backups` rows, makes a `*-pre-restore-*.db` safety copy for SQLite, and writes a restore audit entry that survives the operation.
 
 Verify backups by restoring into a temporary path and running `.\scripts\test.ps1` against that copy.
 
@@ -94,7 +94,7 @@ Verify backups by restoring into a temporary path and running `.\scripts\test.ps
 
 1. Replace the development keystore and keep its passwords outside source control.
 2. Put the API behind a reverse proxy with HTTPS (e.g. Caddy/Nginx + Let's Encrypt).
-3. Set strong `JWT_SECRET` and admin credentials via environment variables.
+3. Set strong `BALAJI_JWT_SECRET` (32+ characters) and admin credentials via environment variables.
 4. Disable `auth.dev_recovery_tokens`.
 5. Configure SMTP only if you want email notifications.
 6. Restrict filesystem permissions on `backend/data/` (database, uploads, backups).

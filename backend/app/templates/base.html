@@ -35,7 +35,7 @@
       <div class="crumb">Admin <span>/</span> {% block crumb %}{{ active|capitalize }}{% endblock %}</div>
       <div class="top-actions">
         <span class="pill" id="clock"></span>
-        <a class="icon-btn" href="/admin/health" title="System health">⌁</a>
+        {% if can_health %}<a class="icon-btn" href="/admin/health" title="System health">⌁</a>{% endif %}
         <div class="user-chip"><span class="avatar">{{ (me.username or 'A')[:1]|upper }}</span><span class="user-meta"><strong>{{ me.username or 'Admin' }}</strong><small>{{ (me.roles[0] if me.roles else 'admin') }}</small></span></div>
         <a class="btn ghost small" href="/admin/logout">Log out</a>
       </div>

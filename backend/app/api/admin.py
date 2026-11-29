@@ -1,21 +1,25 @@
 """Admin JSON API: generic CRUD, order operations, roles, audit, backups, audio."""
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import secrets
 import shutil
 import sqlite3
+import tempfile
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import delete as sql_delete
+from sqlalchemy import and_, delete as sql_delete
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import settings
-from app.db import engine, get_db
+from app.db import SessionLocal, engine, get_db, init_db
 from app.errors import AppError, ok
 from app.models import (
     AudioAsset,
@@ -63,6 +67,7 @@ from app.security import (
     hash_password,
     require_explicit_permission,
     require_permission,
+    restaurant_scope_ids,
     role_names,
 )
 from app.services import (
@@ -111,12 +116,51 @@ RESOURCE_MAP: dict[str, tuple[Any, str, str]] = {
     "roles": (Role, "roles.manage", "roles.manage"),
     "permissions": (Permission, "roles.manage", "roles.manage"),
     "backups": (Backup, "backups.manage", "backups.manage"),
-    "payments": (Payment, "payments.view", "payments.view"),
+    "payments": (Payment, "payments.view", "payments.manage"),
     "refunds": (Refund, "refunds.manage", "refunds.manage"),
 }
 
 NON_DELETABLE = {"orders", "payments", "refunds", "configs", "backups", "permissions"}
-NON_CREATABLE = {"backups", "permissions", "payments", "refunds"}
+NON_CREATABLE = {"backups", "permissions", "payments", "refunds", "verifications"}
+
+# Generic CRUD must never bypass a business workflow or the audit trail.
+WORKFLOW_PROTECTED: dict[str, set[str]] = {
+    "orders": {
+        "status",
+        "payment_status",
+        "total_cents",
+        "public_id",
+        "idempotency_key",
+        "approved_at",
+        "approved_by",
+        "rejection_reason",
+    },
+    "payments": {"status", "amount_cents", "provider", "payment_ref", "paid_at"},
+    "refunds": {"status", "amount_cents", "provider_ref"},
+    "verifications": {"status", "reviewed_by", "reviewed_at", "note"},
+    "roles": {"is_system"},
+}
+
+
+def _scoped_restaurant_ids(user: User) -> set[int] | None:
+    """Return restaurant scope for restaurant-bound users; None means global."""
+    ids = restaurant_scope_ids(user)
+    return ids if ids else None
+
+
+def _assert_row_in_scope(resource: str, row: Any, user: User) -> None:
+    ids = _scoped_restaurant_ids(user)
+    if ids is None:
+        return
+    owner_id = None
+    if resource == "restaurants" and isinstance(row, Restaurant):
+        owner_id = row.id
+    elif resource == "orders" and isinstance(row, Order):
+        owner_id = row.restaurant_id
+    elif resource == "staff" and isinstance(row, Staff):
+        owner_id = row.restaurant_id
+    if owner_id is not None and owner_id not in ids:
+        raise AppError("NOT_FOUND", "That item isn't in the system.", 404)
 
 
 def _serialize(db: Session, resource: str, obj: Any) -> dict[str, Any]:
@@ -186,6 +230,14 @@ def dashboard(
         .all()
     )
     today = utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    refund_today_cents = int(
+        db.scalar(
+            select(func.coalesce(func.sum(Refund.amount_cents), 0)).where(
+                Refund.status == "COMPLETED", Refund.created_at >= today
+            )
+        )
+        or 0
+    )
     revenue_today_cents = int(
         db.scalar(
             select(func.coalesce(func.sum(Order.total_cents), 0)).where(
@@ -205,14 +257,26 @@ def dashboard(
             "deliveries": count(Delivery),
             "open_tickets": count(SupportTicket, SupportTicket.status == "OPEN"),
             "delivered_today": count(Order, Order.status == "DELIVERED", Order.created_at >= today),
-            "revenue_today_cents": revenue_today_cents,
-            "revenue_cents": int(
-                db.scalar(
-                    select(func.coalesce(func.sum(Order.total_cents), 0)).where(
-                        Order.status.notin_(["CANCELLED", "REJECTED"])
+            "refunds_today_cents": refund_today_cents,
+            "revenue_today_cents": max(0, revenue_today_cents - refund_today_cents),
+            "revenue_cents": max(
+                0,
+                int(
+                    db.scalar(
+                        select(func.coalesce(func.sum(Order.total_cents), 0)).where(
+                            Order.status.notin_(["CANCELLED", "REJECTED"])
+                        )
                     )
+                    or 0
                 )
-                or 0
+                - int(
+                    db.scalar(
+                        select(func.coalesce(func.sum(Refund.amount_cents), 0)).where(
+                            Refund.status == "COMPLETED"
+                        )
+                    )
+                    or 0
+                ),
             ),
             "recent_orders": [serialize_order(order, db, include_items=False) for order in recent],
         }
@@ -254,6 +318,18 @@ def analytics(
             revenue_cents += order.total_cents
             if order.restaurant_id:
                 restaurant_counts[order.restaurant_id] = restaurant_counts.get(order.restaurant_id, 0) + 1
+    refund_cents = int(
+        db.scalar(
+            select(func.coalesce(func.sum(Refund.amount_cents), 0)).where(
+                Refund.status == "COMPLETED",
+                Refund.created_at >= start,
+                Refund.created_at <= end,
+            )
+        )
+        or 0
+    )
+    revenue_cents = max(0, revenue_cents - refund_cents)
+    billable = sum(1 for row in rows if row.status not in ("CANCELLED", "REJECTED"))
     names = {
         row.id: row.name
         for row in db.query(Restaurant).filter(Restaurant.id.in_(restaurant_counts)).all()
@@ -273,8 +349,9 @@ def analytics(
             "total_orders": len(rows),
             "total_cents": revenue_cents,
             "revenue_cents": revenue_cents,
+            "refunds_cents": refund_cents,
             "delivered": delivered,
-            "average_order_cents": revenue_cents // len(rows) if rows else 0,
+            "average_order_cents": revenue_cents // billable if billable else 0,
             "by_status": by_status,
             "top_restaurants": top_restaurants,
             "days": [{"date": key, **value} for key, value in sorted(by_day.items())],
@@ -604,10 +681,20 @@ def verify_partner(
     return ok(serialize_user(partner, db))
 
 
+def _is_owner(user: User) -> bool:
+    return "OWNER" in role_names(user)
+
+
+def _protected_role(role: Role) -> bool:
+    return bool(role.is_system) or str(role.name).upper() in {"OWNER", "CEO"}
+
+
 @router.post("/admin/roles")
 def create_role(
     payload: RoleIn, request: Request, user: User = Depends(require_permission("roles.manage", "*")), db: Session = Depends(get_db)
 ):
+    if str(payload.name).upper() in {"OWNER", "CEO"} and not _is_owner(user):
+        raise AppError("FORBIDDEN", "Only the owner can create highest-authority roles.", 403)
     if db.query(Role).filter(Role.name == payload.name).first():
         raise AppError("ROLE_EXISTS", "That role already has a badge.", 409)
     role = Role(name=payload.name, description=payload.description, is_system=False)
@@ -629,6 +716,8 @@ def patch_role(
     role = db.get(Role, role_id)
     if role is None:
         raise AppError("NOT_FOUND", "That role isn't defined.", 404)
+    if _protected_role(role) and not _is_owner(user):
+        raise AppError("FORBIDDEN", "That role is protected by the owner.", 403)
     data = payload.model_dump(exclude_none=True)
     for key, value in data.items():
         setattr(role, key, value)
@@ -648,7 +737,11 @@ def set_role_permissions(
     role = db.get(Role, role_id)
     if role is None:
         raise AppError("NOT_FOUND", "That role isn't defined.", 404)
+    if _protected_role(role) and not _is_owner(user):
+        raise AppError("FORBIDDEN", "That role's permissions are owner-controlled.", 403)
     wanted = set(payload.permission_codes)
+    if "*" in wanted and not _is_owner(user):
+        raise AppError("FORBIDDEN", "Only the owner can grant the wildcard permission.", 403)
     found = db.query(Permission).filter(Permission.code.in_(wanted)).all()
     missing = wanted - {permission.code for permission in found}
     if missing:
@@ -672,6 +765,12 @@ def set_user_roles(
     target = db.get(User, user_id)
     if target is None:
         raise AppError("NOT_FOUND", "That user doesn't exist.", 404)
+    privileged = {"OWNER", "CEO"}
+    if not _is_owner(user):
+        if privileged.intersection(payload.role_codes):
+            raise AppError("FORBIDDEN", "Only the owner can assign highest-authority roles.", 403)
+        if any(link.role is not None and _protected_role(link.role) for link in target.user_roles):
+            raise AppError("FORBIDDEN", "Only the owner can change protected roles.", 403)
     roles = db.query(Role).filter(Role.name.in_(payload.role_codes)).all()
     missing = set(payload.role_codes) - {role.name for role in roles}
     if missing:
@@ -796,8 +895,36 @@ def _logical_backup(db: Session) -> bytes:
     rows: dict[str, list[dict[str, Any]]] = {}
     for table in Base.metadata.sorted_tables:
         rows[table.name] = [dict(item) for item in db.execute(select(table)).mappings().all()]
-    payload = {"version": 1, "tables": rows}
+    body = json.dumps({"version": 1, "tables": rows}, default=str, ensure_ascii=False).encode("utf-8")
+    payload = {
+        "version": 1,
+        "checksum": hashlib.sha256(body).hexdigest(),
+        "tables": rows,
+    }
     return json.dumps(payload, default=str, ensure_ascii=False).encode("utf-8")
+
+
+def _capture_history(db: Session) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Snapshot the records that must survive a restore."""
+    audit_table = Base.metadata.tables["audit_logs"]
+    backup_table = Base.metadata.tables["backups"]
+    audits = [dict(item) for item in db.execute(audit_table.select()).mappings().all()]
+    backups = [dict(item) for item in db.execute(backup_table.select()).mappings().all()]
+    return audits, backups
+
+
+def _restore_history_rows(
+    db: Session,
+    rows: list[dict[str, Any]],
+    table_name: str,
+) -> None:
+    table = Base.metadata.tables[table_name]
+    for item in rows:
+        keys = [column == item[column.name] for column in table.primary_key.columns if column.name in item]
+        if keys:
+            db.execute(sql_delete(table).where(and_(*keys)))
+        db.execute(table.insert().values(**item))
+    db.commit()
 
 
 @router.post("/admin/backups")
@@ -807,29 +934,32 @@ def create_backup(
     db: Session = Depends(get_db),
 ):
     is_sqlite = engine.dialect.name == "sqlite"
-    stamp = utcnow().strftime("%Y%m%d-%H%M%S")
     if is_sqlite:
         source = _sqlite_file()
         if not source.exists():
             raise AppError("BACKUP_FAILED", "Database file is missing. Nothing to back up yet.", 500)
-        folder = settings.upload_dir / "backups"
-        folder.mkdir(parents=True, exist_ok=True)
-        target = folder / f"balajibiryani-{stamp}.db"
+        handle, temp_name = tempfile.mkstemp(suffix=".db", dir=str(source.parent))
+        os.close(handle)
         try:
             src = sqlite3.connect(str(source))
-            dst = sqlite3.connect(str(target))
+            dst = sqlite3.connect(temp_name)
             with dst:
                 src.backup(dst)
             dst.close()
             src.close()
-            data = target.read_bytes()
+            data = Path(temp_name).read_bytes()
         except (sqlite3.Error, OSError):
             raise AppError("BACKUP_FAILED", "The backup chef dropped the database. Please try again.", 500, True)
-        file_ref = str(target)
+        finally:
+            Path(temp_name).unlink(missing_ok=True)
+        suffix, content_type = ".db", "application/octet-stream"
     else:
         data = _logical_backup(db)
-        file_ref = save_bytes(data, "backups", ".json", "application/json")
+        suffix, content_type = ".json", "application/json"
 
+    # save_bytes forces private storage for the backups folder, so PII never
+    # lands in a public Blob URL.
+    file_ref = save_bytes(data, "backups", suffix, content_type)
     row = Backup(
         file_path=file_ref,
         size_bytes=len(data),
@@ -842,23 +972,94 @@ def create_backup(
     return ok(model_dict(row), 201)
 
 
-def _restore_logical(data: bytes) -> None:
+def _restore_logical(
+    data: bytes,
+    preserved_audits: list[dict[str, Any]],
+    preserved_backups: list[dict[str, Any]],
+) -> None:
     payload = json.loads(data.decode("utf-8"))
+    if payload.get("version") != 1:
+        raise AppError("BACKUP_FAILED", "That backup version is not supported.", 400)
     tables = payload.get("tables") or {}
     if not isinstance(tables, dict):
         raise AppError("BACKUP_FAILED", "That backup file is not readable.", 400)
-    is_postgres = engine.dialect.name == "postgresql"
+    body = json.dumps({"version": 1, "tables": tables}, default=str, ensure_ascii=False).encode("utf-8")
+    expected = payload.get("checksum")
+    if expected and expected != hashlib.sha256(body).hexdigest():
+        raise AppError("BACKUP_FAILED", "That backup file failed its integrity check.", 400)
+    is_sqlite = engine.dialect.name == "sqlite"
     with engine.begin() as conn:
-        if is_postgres:
+        if is_sqlite:
+            conn.execute(text("PRAGMA foreign_keys=OFF"))
+        else:
             conn.execute(text("SET session_replication_role = replica"))
         for table in reversed(Base.metadata.sorted_tables):
             conn.execute(table.delete())
         for table in Base.metadata.sorted_tables:
+            if table.name in {"audit_logs", "backups"}:
+                continue
             records = tables.get(table.name) or []
             if records:
                 conn.execute(table.insert(), records)
-        if is_postgres:
+        _restore_history_rows_in_conn(conn, preserved_audits, "audit_logs")
+        _restore_history_rows_in_conn(conn, preserved_backups, "backups")
+        if is_sqlite:
+            conn.execute(text("PRAGMA foreign_keys=ON"))
+        else:
             conn.execute(text("SET session_replication_role = DEFAULT"))
+
+
+def _restore_history_rows_in_conn(conn, rows: list[dict[str, Any]], table_name: str) -> None:
+    table = Base.metadata.tables[table_name]
+    for item in rows:
+        keys = [column == item[column.name] for column in table.primary_key.columns if column.name in item]
+        if keys:
+            conn.execute(sql_delete(table).where(and_(*keys)))
+        conn.execute(table.insert().values(**item))
+
+
+def _restore_sqlite(
+    data: bytes,
+    preserved_audits: list[dict[str, Any]],
+    preserved_backups: list[dict[str, Any]],
+) -> None:
+    source = _sqlite_file()
+    stamp = utcnow().strftime("%Y%m%d-%H%M%S")
+    safety = source.with_name(f"{source.name}-pre-restore-{stamp}.db")
+    try:
+        src = sqlite3.connect(str(source))
+        dst = sqlite3.connect(str(safety))
+        with dst:
+            src.backup(dst)
+        dst.close()
+        src.close()
+    except (sqlite3.Error, OSError):
+        raise AppError("BACKUP_FAILED", "Could not make a safety copy before restoring.", 500)
+
+    handle, temp_name = tempfile.mkstemp(suffix=".db", dir=str(source.parent))
+    os.close(handle)
+    try:
+        Path(temp_name).write_bytes(data)
+        probe = sqlite3.connect(temp_name)
+        result = probe.execute("PRAGMA integrity_check").fetchone()
+        probe.close()
+        if not result or result[0] != "ok":
+            raise AppError("BACKUP_FAILED", "That backup file is damaged. Nothing was changed.", 400)
+        for sidecar in ("-wal", "-shm"):
+            Path(str(source) + sidecar).unlink(missing_ok=True)
+        os.replace(temp_name, source)
+    except AppError:
+        raise
+    except OSError:
+        raise AppError("BACKUP_FAILED", "Restore failed. Please use the test environment first.", 500)
+    finally:
+        Path(temp_name).unlink(missing_ok=True)
+
+    with SessionLocal() as new_db:
+        new_db.execute(text("PRAGMA foreign_keys=OFF"))
+        _restore_history_rows(new_db, preserved_audits, "audit_logs")
+        _restore_history_rows(new_db, preserved_backups, "backups")
+        new_db.execute(text("PRAGMA foreign_keys=ON"))
 
 
 @router.post("/admin/backups/{backup_id}/restore")
@@ -873,20 +1074,27 @@ def restore_backup(
         raise AppError("NOT_FOUND", "That backup is not in the list.", 404)
     audit(db, request, user, "restore", "backups", backup_id, {"file": row.file_path})
     db.commit()
+    preserved_audits, preserved_backups = _capture_history(db)
     db.close()
     engine.dispose()
     try:
         data = read_stored_file(row.file_path)
         if row.file_path.lower().endswith(".json") or engine.dialect.name != "sqlite":
-            _restore_logical(data)
+            _restore_logical(data, preserved_audits, preserved_backups)
         else:
-            source = _sqlite_file()
-            source.write_bytes(data)
+            _restore_sqlite(data, preserved_audits, preserved_backups)
+        init_db()
     except AppError:
         raise
     except Exception:
         raise AppError("BACKUP_FAILED", "Restore failed. Please use the test environment first.", 500)
-    return ok({"restored": True})
+    return ok(
+        {
+            "restored": True,
+            "preserved_audit_rows": len(preserved_audits),
+            "preserved_backup_rows": len(preserved_backups),
+        }
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -1015,6 +1223,33 @@ def patch_config(
     return ok(serialize_config(row))
 
 
+@router.post("/admin/users/{user_id}/process-deletion")
+def process_deletion(
+    user_id: int,
+    request: Request,
+    user: User = Depends(require_permission("users.manage", "*")),
+    db: Session = Depends(get_db),
+):
+    """Anonymize a user who requested deletion; historical orders are retained."""
+    target = db.get(User, user_id)
+    if target is None:
+        raise AppError("NOT_FOUND", "That user doesn't exist.", 404)
+    if target.deletion_requested_at is None:
+        raise AppError("VALIDATION_ERROR", "This user has not requested deletion.", 400)
+    marker = (target.public_id or str(target.id))[:12]
+    target.username = f"deleted-{marker}"
+    target.email = None
+    target.phone = None
+    target.full_name = "Deleted account"
+    target.avatar_url = None
+    target.password_hash = hash_password(secrets.token_urlsafe(32))
+    target.is_active = False
+    target.deleted_at = utcnow()
+    audit(db, request, user, "process_deletion", "users", target.id, {"requested_at": str(target.deletion_requested_at)})
+    db.commit()
+    return ok({"processed": True, "user_id": target.id})
+
+
 # ---------------------------------------------------------------------------
 # Generic CRUD for all other admin resources (declared last on purpose)
 # ---------------------------------------------------------------------------
@@ -1036,6 +1271,14 @@ def admin_list(
             continue
         if hasattr(model, key):
             stmt = stmt.where(getattr(model, key) == value)
+    scoped = _scoped_restaurant_ids(user)
+    if scoped is not None:
+        if resource == "restaurants":
+            stmt = stmt.where(Restaurant.id.in_(scoped))
+        elif resource == "orders":
+            stmt = stmt.where(Order.restaurant_id.in_(scoped))
+        elif resource == "staff":
+            stmt = stmt.where(Staff.restaurant_id.in_(scoped))
     try:
         page = max(1, int(request.query_params.get("page", 1)))
         limit = min(100, max(1, int(request.query_params.get("limit", 20))))
@@ -1054,6 +1297,7 @@ def admin_get(resource: str, item_id: Any, user: CurrentUser, db: Session = Depe
     if row is None:
         raise AppError("NOT_FOUND", "That item isn't in the system.", 404)
     del lookup
+    _assert_row_in_scope(resource, row, user)
     return ok(_serialize(db, resource, row))
 
 
@@ -1068,7 +1312,7 @@ def admin_create(
     model, _, _ = _resource(resource, user, write=True)
     if resource in NON_CREATABLE:
         raise AppError("CREATE_NOT_ALLOWED", "This resource is created through its own workflow.", 405)
-    allowed = {column.name for column in model.__table__.columns}
+    allowed = {column.name for column in model.__table__.columns} - WORKFLOW_PROTECTED.get(resource, set())
     data: dict[str, Any] = dict(payload)
     if resource in {"users", "partners"}:
         password = data.pop("password", None)
@@ -1114,7 +1358,8 @@ def admin_patch(
     row = db.get(model, item_id)
     if row is None:
         raise AppError("NOT_FOUND", "That item isn't in the system.", 404)
-    allowed = {column.name for column in model.__table__.columns}
+    _assert_row_in_scope(resource, row, user)
+    allowed = {column.name for column in model.__table__.columns} - WORKFLOW_PROTECTED.get(resource, set())
     protected = USER_PROTECTED_COLUMNS if resource in {"users", "partners"} else set()
     changes: dict[str, Any] = {}
     for key, value in payload.items():
@@ -1151,6 +1396,9 @@ def admin_delete(
     row = db.get(model, item_id)
     if row is None:
         raise AppError("NOT_FOUND", "That item isn't in the system.", 404)
+    _assert_row_in_scope(resource, row, user)
+    if resource == "roles" and isinstance(row, Role) and _protected_role(row):
+        raise AppError("FORBIDDEN", "System roles such as OWNER cannot be deleted.", 403)
     if resource == "users":
         row.deleted_at = utcnow()
         row.is_active = False

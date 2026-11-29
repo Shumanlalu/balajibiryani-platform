@@ -223,11 +223,14 @@ def _can(me: dict[str, Any] | None, permission: str) -> bool:
 
 
 def _page(request: Request, name: str, context: dict[str, Any] | None = None, status: int = 200) -> HTMLResponse:
+    me = context.get("me") if context else None
+    visible_nav = [item for item in NAV if me is None or _can(me, item[3])]
     ctx: dict[str, Any] = {
         "request": request,
-        "nav": NAV,
+        "nav": visible_nav,
         "active": name,
-        "me": context.get("me") if context else None,
+        "me": me,
+        "can_health": bool(me and (_can(me, "analytics.view") or _can(me, "maintenance.manage") or _can(me, "*"))),
     }
     if context:
         ctx.update(context)

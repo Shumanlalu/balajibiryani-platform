@@ -45,6 +45,7 @@ PERMISSION_CODES = [
     "orders.cancel",
     "refunds.manage",
     "payments.view",
+    "payments.manage",
     "coupons.manage",
     "banners.manage",
     "notifications.manage",
@@ -82,7 +83,14 @@ ROLE_PERMISSIONS: dict[str, list[str]] = {
         "orders.view",
         "notifications.manage",
     ],
-    "FINANCE": ["payments.view", "refunds.manage", "payouts.view", "payouts.manage", "analytics.view"],
+    "FINANCE": [
+        "payments.view",
+        "payments.manage",
+        "refunds.manage",
+        "payouts.view",
+        "payouts.manage",
+        "analytics.view",
+    ],
     "OPERATIONS": [
         "orders.view",
         "orders.approve",

@@ -27,12 +27,12 @@ All secrets are configured in the Vercel dashboard; none are committed or printe
 | `BALAJI_OWNER_USERNAME` | First-time owner bootstrap username |
 | `BALAJI_OWNER_PASSWORD` | First-time owner bootstrap password; viewable in the Vercel dashboard as Config |
 | `BALAJI_OWNER_NAME` | Owner display name |
-| `BALAJI_BLOB_ACCESS=public` | Public Blob read access for uploads |
+| `BALAJI_BLOB_ACCESS=public` | Public Blob read access for images/audio only; backups are forced private |
 | `BALAJI_CORS_ORIGINS` | Exact HTTPS origin for the production site |
 | `DATABASE_URL` | Neon pooled Postgres connection |
 | `BLOB_STORE_ID` | Vercel Blob store identifier |
 
-The owner account is created once at startup from the environment variables by `backend/app/bootstrap.py`. No public registration path can create an owner, and demo seeding never runs in production.
+The owner account is created once at startup from the environment variables by `backend/app/bootstrap.py`. No public registration path can create an owner, and demo seeding never runs in production. Rotating `BALAJI_OWNER_PASSWORD` in the environment updates the existing owner's hash on the next deployment; the change is tracked by a non-secret fingerprint setting.
 
 ## QA environment
 

@@ -15,8 +15,8 @@ from dotenv import load_dotenv
 BACKEND_DIR = Path(__file__).resolve().parent.parent
 PROJECT_DIR = BACKEND_DIR.parent
 
-# .env in the backend dir wins over the project-level file, neither overrides
-# variables that were explicitly exported into the process environment.
+# Precedence: exported process variables > project .env > backend .env.
+# Neither file overrides a value that is already in the process environment.
 load_dotenv(PROJECT_DIR / ".env")
 load_dotenv(BACKEND_DIR / ".env", override=False)
 
@@ -135,18 +135,32 @@ class Settings:
 
     @property
     def dev_recovery_default(self) -> bool:
-        return not self.is_prod and _env_bool("BALAJI_DEV_RECOVERY_TOKENS", True)
+        # Development tokens must never be the default on a public preview.
+        public_host = bool(os.getenv("VERCEL"))
+        return not self.is_prod and _env_bool("BALAJI_DEV_RECOVERY_TOKENS", not public_host)
+
+    @property
+    def jwt_secret_is_dev(self) -> bool:
+        return self.jwt_secret == DEV_JWT_SECRET
+
+    @property
+    def jwt_secret_is_strong(self) -> bool:
+        return not self.jwt_secret_is_dev and len(self.jwt_secret) >= 32
 
 
 settings = Settings()
 
 
 def validate_production_settings() -> None:
-    """Fail fast instead of silently running production with a dev JWT secret."""
-    if settings.is_prod and settings.jwt_secret == DEV_JWT_SECRET:
+    """Fail fast instead of silently running production with a weak JWT secret."""
+    if not settings.is_prod:
+        return
+    if settings.jwt_secret_is_dev:
         raise RuntimeError(
             "BALAJI_JWT_SECRET must be set to a long random value when BALAJI_ENV=production."
         )
+    if len(settings.jwt_secret) < 32:
+        raise RuntimeError("BALAJI_JWT_SECRET must be at least 32 characters in production.")
 
 
 def default_configs() -> dict[str, object]:

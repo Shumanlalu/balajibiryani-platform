@@ -45,7 +45,8 @@ public final class HoursActivity extends ApiActivity {
         addHour.setOnClickListener(v -> {
             try {
                 JSONObject h = new JSONObject();
-                h.put("day_of_week", day.getSelectedItemPosition());
+                // Backend convention is 0=Sunday; the spinner starts at Monday.
+                h.put("day_of_week", (day.getSelectedItemPosition() + 1) % 7);
                 h.put("open_time", open.getText().toString().trim());
                 h.put("close_time", close.getText().toString().trim());
                 h.put("is_closed", closed.isChecked());
@@ -112,7 +113,10 @@ public final class HoursActivity extends ApiActivity {
         for (int i = 0; i < hours.length(); i++) {
             JSONObject h = hours.optJSONObject(i);
             LinearLayout card = Ui.card(this);
-            card.addView(Ui.text(this, "Day " + Json.str(h, "day_of_week") + ": "
+            String[] names = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+            int dayIndex = Json.integer(h, "day_of_week") % 7;
+            if (dayIndex < 0) dayIndex += 7;
+            card.addView(Ui.text(this, names[dayIndex] + ": "
                     + Json.str(h, "open_time") + " - " + Json.str(h, "close_time"), 14, true,
                     getResources().getColor(com.balajibiryani.core.R.color.bb_ink)));
             Ui.addPair(this, card, "Closed", Json.bool(h, "is_closed") ? "Yes" : "No");

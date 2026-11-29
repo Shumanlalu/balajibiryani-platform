@@ -47,12 +47,12 @@
 ## Audit and backups
 
 - Admin mutations, refunds, role changes, verification decisions and message access are recorded in `audit_logs`.
-- Backups are written to a restricted local directory and contain personal data — protect them accordingly.
+- Backups contain personal data. They are stored as **private** objects (`backups/` folder); ordinary uploads remain public. Restore preserves current `audit_logs` and `backups` rows and creates a pre-restore safety copy for SQLite.
 - Data retention is configurable; follow applicable law before deleting records.
 
 ## Things you must do in production
 
-- Set `JWT_SECRET` from a secure environment variable (never commit it).
+- Set `BALAJI_JWT_SECRET` (at least 32 random characters) from a secure environment variable (never commit it).
 - Replace the development APK signing keystore.
 - Disable development recovery-token display.
 - Configure HTTPS and firewall rules.

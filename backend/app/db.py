@@ -46,32 +46,83 @@ def _sqlite_path() -> Path | None:
     return Path(raw).resolve()
 
 
-def _ensure_added_columns() -> None:
-    """Add columns introduced after the first release (safe, idempotent).
+SCHEMA_VERSION = 2
 
-    create_all() never alters existing tables.  This small migration step keeps
-    development databases usable when new optional columns are added.
-    """
-    if engine.dialect.name != "sqlite":
-        return
-    additions: dict[str, dict[str, str]] = {
-        "users": {
-            "preferences_json": "TEXT DEFAULT '{}' NOT NULL",
-            "delivery_online": "BOOLEAN DEFAULT 0 NOT NULL",
+# Columns introduced after the first release. create_all() never alters an
+# existing table, so these are applied idempotently on both SQLite and Postgres.
+COLUMN_ADDITIONS: dict[str, dict[str, dict[str, str]]] = {
+    "users": {
+        "preferences_json": {"sqlite": "TEXT DEFAULT '{}' NOT NULL", "postgresql": "TEXT DEFAULT '{}' NOT NULL"},
+        "delivery_online": {"sqlite": "BOOLEAN DEFAULT 0 NOT NULL", "postgresql": "BOOLEAN DEFAULT false NOT NULL"},
+    },
+    "orders": {"note": {"sqlite": "TEXT", "postgresql": "TEXT"}},
+    "order_items": {
+        "line_total_cents": {
+            "sqlite": "INTEGER DEFAULT 0 NOT NULL",
+            "postgresql": "INTEGER DEFAULT 0 NOT NULL",
         },
-        "orders": {"note": "TEXT"},
-        "order_items": {"line_total_cents": "INTEGER DEFAULT 0 NOT NULL", "note": "TEXT"},
-    }
-    inspector = inspect(engine)
+        "note": {"sqlite": "TEXT", "postgresql": "TEXT"},
+    },
+}
+
+
+def _ensure_added_columns(inspector, conn) -> None:
+    dialect = engine.dialect.name
     existing_tables = set(inspector.get_table_names())
-    with engine.begin() as conn:
-        for table, columns in additions.items():
-            if table not in existing_tables:
+    for table, columns in COLUMN_ADDITIONS.items():
+        if table not in existing_tables:
+            continue
+        have = {col["name"] for col in inspector.get_columns(table)}
+        for name, variants in columns.items():
+            if name not in have:
+                ddl = variants.get(dialect, variants["sqlite"])
+                conn.execute(text(f'ALTER TABLE "{table}" ADD COLUMN "{name}" {ddl}'))
+
+
+def _ensure_indexes(inspector, conn) -> None:
+    existing_tables = set(inspector.get_table_names())
+    for table in Base.metadata.sorted_tables:
+        if table.name not in existing_tables:
+            continue
+        have = {item["name"] for item in inspector.get_indexes(table.name)}
+        for index in table.indexes:
+            if index.name in have:
                 continue
-            have = {col["name"] for col in inspector.get_columns(table)}
-            for name, ddl in columns.items():
-                if name not in have:
-                    conn.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl}"))
+            columns = ", ".join(f'"{column.name}"' for column in index.columns)
+            conn.execute(
+                text(f'CREATE INDEX IF NOT EXISTS "{index.name}" ON "{table.name}" ({columns})')
+            )
+
+
+def _relax_legacy_constraints(inspector, conn) -> None:
+    """Safe constraint relaxations only; never drops or rewrites data."""
+    if "delivery_assignments" not in inspector.get_table_names():
+        return
+    columns = {item["name"]: item for item in inspector.get_columns("delivery_assignments")}
+    partner = columns.get("partner_id")
+    if partner is None or partner.get("nullable"):
+        return
+    if engine.dialect.name == "postgresql":
+        conn.execute(text("ALTER TABLE delivery_assignments ALTER COLUMN partner_id DROP NOT NULL"))
+    # SQLite cannot alter nullability in place; a table rebuild would risk data,
+    # so new SQLite databases use the corrected model and legacy files are left intact.
+
+
+def _set_schema_version() -> None:
+    with SessionLocal() as db:
+        row = db.get(Config, "schema.version")
+        if row is None:
+            db.add(
+                Config(
+                    key="schema.version",
+                    value_json=str(SCHEMA_VERSION),
+                    description="Idempotent compatibility migration level",
+                    updated_by=None,
+                )
+            )
+        else:
+            row.value_json = str(SCHEMA_VERSION)
+        db.commit()
 
 
 def _seed_default_configs() -> None:
@@ -93,12 +144,17 @@ def _seed_default_configs() -> None:
 
 
 def init_db() -> None:
-    """Create tables/columns/default configs. Called from the FastAPI startup."""
+    """Create tables, apply safe compatibility migrations, seed configs."""
     path = _sqlite_path()
     if path is not None:
         path.parent.mkdir(parents=True, exist_ok=True)
     Base.metadata.create_all(bind=engine)
-    _ensure_added_columns()
+    inspector = inspect(engine)
+    with engine.begin() as conn:
+        _ensure_added_columns(inspector, conn)
+        _ensure_indexes(inspector, conn)
+        _relax_legacy_constraints(inspector, conn)
+    _set_schema_version()
     _seed_default_configs()
 
 

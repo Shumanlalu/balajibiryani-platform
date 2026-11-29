@@ -59,6 +59,18 @@ def _delivery_for_partner(db: Session, delivery_id: int, user: User) -> Delivery
     return delivery
 
 
+def _assignment_for_delivery(db: Session, delivery: Delivery, user: User) -> DeliveryAssignment | None:
+    return (
+        db.query(DeliveryAssignment)
+        .filter(
+            DeliveryAssignment.partner_id == user.id,
+            DeliveryAssignment.order_id == delivery.order_id,
+        )
+        .order_by(DeliveryAssignment.id.desc())
+        .first()
+    )
+
+
 @router.post("/delivery/register")
 async def register_delivery(request: Request, user: CurrentUser, db: Session = Depends(get_db)):
     try:
@@ -89,6 +101,30 @@ async def register_delivery(request: Request, user: CurrentUser, db: Session = D
     db.commit()
     write_audit(db, request, user, "register", "delivery", user.id, {"documents": len(payload.documents or [])})
     return ok({"user": {"id": user.id, "full_name": user.full_name, "phone": user.phone}, "pending_verification": True}, 201)
+
+
+@router.get("/delivery/mine/status")
+def delivery_status(user: CurrentUser, db: Session = Depends(get_db)):
+    """Pending partners can see their real verification state."""
+    if "DELIVERY_PARTNER" not in role_names(user):
+        raise AppError("FORBIDDEN", "This route is for delivery partners only.", 403)
+    rows = (
+        db.query(Verification)
+        .filter(Verification.user_id == user.id, Verification.entity_type == "DELIVERY")
+        .order_by(Verification.created_at.desc())
+        .all()
+    )
+    return ok(
+        {
+            "id": user.id,
+            "full_name": user.full_name,
+            "phone": user.phone,
+            "is_online": user.delivery_online,
+            "is_approved": user.is_approved,
+            "approval_status": "APPROVED" if user.is_approved else "PENDING",
+            "verifications": [model_dict(row) for row in rows],
+        }
+    )
 
 
 @router.get("/delivery/me")
@@ -232,6 +268,9 @@ def pickup(delivery_id: int, payload: PickupIn, user: CurrentUser, db: Session =
     delivery.status = "PICKED_UP"
     delivery.picked_at = utcnow()
     delivery.delivery_otp = f"{secrets.randbelow(1000000):06d}"
+    assignment = _assignment_for_delivery(db, delivery, user)
+    if assignment is not None:
+        assignment.status = "PICKED_UP"
     order = db.get(Order, delivery.order_id)
     if order:
         transition_order(db, order, "PICKED_UP", user, "Picked up by partner")
@@ -259,6 +298,9 @@ def delivered(
         raise AppError("INVALID_DELIVERY_OTP", "Wrong delivery OTP. Double-check with the customer.", 400)
     delivery.status = "DELIVERED"
     delivery.delivered_at = utcnow()
+    assignment = _assignment_for_delivery(db, delivery, user)
+    if assignment is not None:
+        assignment.status = "DELIVERED"
     delivery.proof_json = jdumps({"note": payload.proof_note, "otp_verified": True, "at": delivery.delivered_at.isoformat()})
     order = db.get(Order, delivery.order_id)
     if order:
@@ -280,6 +322,9 @@ def fail_delivery(
     delivery.status = "FAILED"
     delivery.failed_attempts += 1
     delivery.note = payload.reason
+    assignment = _assignment_for_delivery(db, delivery, user)
+    if assignment is not None:
+        assignment.status = "FAILED"
     order = db.get(Order, delivery.order_id)
     if order:
         transition_order(db, order, "FAILED_DELIVERY", user, payload.reason)

@@ -45,6 +45,7 @@ from app.schemas import (
 )
 from app.security import (
     CurrentUser,
+    has_permission,
     require_approved,
     require_restaurant_scope,
     restaurant_scope_ids,
@@ -105,6 +106,45 @@ def my_restaurant(user: User, db: Session) -> Restaurant:
     if restaurant is None:
         raise AppError("RESTAURANT_NOT_FOUND", "That restaurant has closed down.", 404)
     return restaurant
+
+
+def _owned_restaurant(user: User, db: Session) -> Restaurant | None:
+    """Find the user's restaurant without requiring approval (for status screens)."""
+    ids = restaurant_scope_ids(user)
+    if ids:
+        candidate = db.get(Restaurant, min(ids))
+        if candidate is not None:
+            return candidate
+    return db.query(Restaurant).filter(Restaurant.owner_user_id == user.id).first()
+
+
+@router.get("/restaurant/mine/status")
+def restaurant_status(user: CurrentUser, db: Session = Depends(get_db)):
+    """Pending owners can see real approval state without accessing management APIs."""
+    restaurant = _owned_restaurant(user, db)
+    if restaurant is None:
+        return ok(
+            {
+                "restaurant": None,
+                "approval_status": "NOT_SUBMITTED",
+                "account_approved": user.is_approved,
+                "verifications": [],
+            }
+        )
+    rows = (
+        db.query(Verification)
+        .filter(Verification.entity_type == "RESTAURANT", Verification.user_id == user.id)
+        .order_by(Verification.created_at.desc())
+        .all()
+    )
+    return ok(
+        {
+            "restaurant": serialize_restaurant(restaurant, detailed=True),
+            "approval_status": restaurant.approval_status,
+            "account_approved": user.is_approved,
+            "verifications": [model_dict(row) for row in rows],
+        }
+    )
 
 
 @router.post("/restaurant/register")
@@ -243,7 +283,13 @@ def _scoped_order(db: Session, order_id: int, user: User) -> Order:
         raise AppError("NOT_FOUND", "That order isn't on the pass.", 404)
     if order.restaurant_id is None or order.status == "PENDING_APPROVAL":
         raise AppError("NOT_FOUND", "That order isn't on the pass.", 404)
-    require_restaurant_scope(order.restaurant_id, user, db, "orders.view")
+    # A read permission alone must never authorize a kitchen write.
+    if order.restaurant_id not in restaurant_scope_ids(user) and not has_permission(user, "orders.manage"):
+        raise AppError(
+            "FORBIDDEN",
+            "That restaurant belongs to a different kitchen. Your spoon stays here.",
+            403,
+        )
     return order
 
 
@@ -511,9 +557,23 @@ def add_staff(payload: StaffIn, request: Request, user: CurrentUser, db: Session
     )
     if existing:
         raise AppError("STAFF_EXISTS", "That person already has this role.", 409)
-    role = db.query(Role).filter(Role.name == "RESTAURANT_STAFF").first()
+    if not target.is_approved:
+        raise AppError(
+            "ACCOUNT_PENDING",
+            "That account is still in verification. Ask them to finish first.",
+            403,
+        )
+    role_map = {
+        "RESTAURANT_ADMIN": "RESTAURANT_ADMIN",
+        "ADMIN": "RESTAURANT_ADMIN",
+        "RESTAURANT_STAFF": "RESTAURANT_STAFF",
+        "MANAGER": "RESTAURANT_STAFF",
+        "CHEF": "RESTAURANT_STAFF",
+    }
+    role_name = role_map.get(str(payload.role_code).upper(), "RESTAURANT_STAFF")
+    role = db.query(Role).filter(Role.name == role_name).first()
     if role is None:
-        role = Role(name="RESTAURANT_STAFF", description="Restaurant staff", is_system=True)
+        role = Role(name=role_name, description="Restaurant team", is_system=True)
         db.add(role)
         db.flush()
     db.add(
@@ -530,9 +590,8 @@ def add_staff(payload: StaffIn, request: Request, user: CurrentUser, db: Session
         is_active=True,
     )
     db.add(row)
-    target.is_approved = True
     db.commit()
-    write_audit(db, request, user, "add_staff", "restaurants", restaurant.id, {"user_id": target.id})
+    write_audit(db, request, user, "add_staff", "restaurants", restaurant.id, {"user_id": target.id, "role": role_name})
     return ok(model_dict(row), 201)
 
 

@@ -173,7 +173,9 @@ public final class RestaurantActivity extends ApiActivity {
 
     private JSONObject existingCartItem(String itemId, JSONArray selected) {
         for (JSONObject c : Json.objects(cartItems)) {
-            if (Json.str(c, "item_id").equals(itemId) && sameOptions(c.opt("options_json"), selected)) return c;
+            if (!Json.str(c, "item_id").equals(itemId)) continue;
+            // A null selection means "any option combination" for this item.
+            if (selected == null || sameOptions(c.opt("options_json"), selected)) return c;
         }
         return null;
     }
@@ -234,15 +236,16 @@ public final class RestaurantActivity extends ApiActivity {
         scroll.addView(form);
 
         final String itemId = Json.str(item, "id");
-        JSONArray empty = new JSONArray();
-        JSONObject existing = existingCartItem(itemId, empty);
+        JSONObject existing = existingCartItem(itemId, null);
         if (existing != null) {
             qty.setText(Json.str(existing, "quantity", "qty", "1"));
             note.setText(Json.str(existing, "note"));
             JSONArray current = Json.array(existing.opt("options_json"));
             for (CheckBox cb : boxes) {
                 for (int i = 0; i < current.length(); i++) {
-                    if (String.valueOf(cb.getTag()).equals(String.valueOf(current.opt(i)))) cb.setChecked(true);
+                    Object value = current.opt(i);
+                    if (value instanceof JSONObject) value = ((JSONObject) value).opt("id");
+                    if (String.valueOf(cb.getTag()).equals(String.valueOf(value))) cb.setChecked(true);
                 }
             }
         }
@@ -253,7 +256,7 @@ public final class RestaurantActivity extends ApiActivity {
                 .create();
         dialog.setButton(AlertDialog.BUTTON_POSITIVE, existing == null ? "Add" : "Update", (d, which) -> {
             JSONArray selected = new JSONArray();
-            for (CheckBox cb : boxes) if (cb.isChecked()) selected.put(String.valueOf(cb.getTag()));
+            for (CheckBox cb : boxes) if (cb.isChecked()) selected.put(Json.integer(cb.getTag()));
             int quantity = Json.integer(qty.getText().toString());
             if (quantity < 1) {
                 toast("Quantity must be at least 1.");
@@ -265,7 +268,7 @@ public final class RestaurantActivity extends ApiActivity {
         if (existing != null) {
             dialog.setButton(AlertDialog.BUTTON_NEUTRAL, "Remove", (d, which) -> {
                 d.dismiss();
-                deleteCartItem(Json.str(existing, "id"));
+                deleteCartItem(Json.str(existing, "cart_item_id"));
             });
         }
         dialog.show();
@@ -280,7 +283,7 @@ public final class RestaurantActivity extends ApiActivity {
             body.put("options", options);
             body.put("note", note);
             final JSONObject payload = body;
-            final String path = existing == null ? "/cart/items" : "/cart/items/" + Json.str(existing, "id");
+            final String path = existing == null ? "/cart/items" : "/cart/items/" + Json.str(existing, "cart_item_id");
             runApi(() -> existing == null ? ApiClient.get(this).post(path, payload)
                             : ApiClient.get(this).patch(path, payload),
                     result -> { toast(existing == null ? "Added to cart." : "Cart updated."); load(); },

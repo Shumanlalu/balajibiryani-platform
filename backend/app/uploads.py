@@ -15,14 +15,30 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 AUDIO_EXTS = {".mp3", ".ogg", ".wav", ".m4a", ".aac"}
 DOC_EXTS = IMAGE_EXTS | {".pdf"}
 
+# Backups contain personal data and must never sit under the public /uploads
+# mount. On Vercel this is ephemeral, so Blob private storage is used instead.
+PRIVATE_BACKUP_DIR = Path(
+    os.environ.get("BALAJI_BACKUP_DIR")
+    or (
+        "/tmp/balajibiryani-backups"
+        if os.getenv("VERCEL")
+        else str(Path(__file__).resolve().parent.parent / "data" / "backups")
+    )
+).resolve()
+
 
 def _blob_enabled() -> bool:
     """Vercel injects BLOB_STORE_ID when a Blob store is connected to the project."""
     return bool(os.environ.get("BLOB_STORE_ID") or os.environ.get("BALAJI_BLOB_READ_WRITE_TOKEN"))
 
 
-def _blob_access() -> str:
-    return os.environ.get("BALAJI_BLOB_ACCESS", "public")
+def _blob_access(access: str | None = None) -> str:
+    """Return Blob access mode. Backups always use private objects."""
+    return access or os.environ.get("BALAJI_BLOB_ACCESS", "public")
+
+
+def storage_mode() -> str:
+    return "blob" if _blob_enabled() else "local"
 
 
 def _validate(upload: UploadFile, allowed: set[str], allowed_mime_prefix: str) -> tuple[str, str]:
@@ -53,13 +69,13 @@ def _read_limited(upload: UploadFile) -> bytes:
     return bytes(data)
 
 
-def _blob_put(pathname: str, data: bytes, content_type: str) -> str:
+def _blob_put(pathname: str, data: bytes, content_type: str, access: str | None = None) -> str:
     from vercel.blob.sync import put_blob
 
     result = put_blob(
         pathname,
         data,
-        access=_blob_access(),  # type: ignore[arg-type]
+        access=_blob_access(access),  # type: ignore[arg-type]
         content_type=content_type,
         add_random_suffix=False,
     )
@@ -87,11 +103,12 @@ def save_upload(
 
 
 def save_bytes(data: bytes, folder: str, suffix: str, content_type: str) -> str:
-    """Store generated files such as backups using the same backend as uploads."""
+    """Store generated files. Backups are always private; uploads stay public."""
     name = f"{uuid.uuid4().hex}{suffix}"
+    access = "private" if folder == "backups" else None
     if _blob_enabled():
-        return _blob_put(f"{folder}/{name}", data, content_type)
-    target_dir = settings.upload_dir / folder
+        return _blob_put(f"{folder}/{name}", data, content_type, access)
+    target_dir = PRIVATE_BACKUP_DIR if folder == "backups" else settings.upload_dir / folder
     target_dir.mkdir(parents=True, exist_ok=True)
     target = target_dir / name
     target.write_bytes(data)
@@ -103,9 +120,18 @@ def read_stored_file(path_or_url: str) -> bytes:
     if path_or_url.startswith(("http://", "https://")):
         from vercel.blob.sync import get_blob
 
-        return get_blob(path_or_url, access=_blob_access()).body  # type: ignore[arg-type]
+        # Private is tried first so private backups work. Older public uploads
+        # remain readable through the fallback.
+        try:
+            return get_blob(path_or_url, access="private").body  # type: ignore[arg-type]
+        except Exception:
+            return get_blob(path_or_url, access="public").body  # type: ignore[arg-type]
     candidate = Path(path_or_url)
-    full = candidate if candidate.is_absolute() else settings.upload_dir / path_or_url.lstrip("/")
+    if candidate.is_absolute():
+        full = candidate
+    else:
+        relative = path_or_url.lstrip("/")
+        full = PRIVATE_BACKUP_DIR / relative if relative.startswith("backups/") else settings.upload_dir / relative
     if not full.is_file():
         raise AppError("NOT_FOUND", "That stored file is gone.", 404)
     return full.read_bytes()

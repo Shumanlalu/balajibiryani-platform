@@ -294,9 +294,23 @@ def require_restaurant_scope(
     db: Session,
     permission: str | None = "restaurants.manage",
 ) -> None:
-    """Allow global permission holders, or users explicitly scoped to this restaurant."""
+    """Scope wins over global permissions for restaurant-bound users.
+
+    A user who has any restaurant scope (owner/staff link) must act only inside
+    that scope. Only truly global operators without a restaurant link may use
+    the global permission escape hatch.
+    """
     if restaurant_id in restaurant_scope_ids(user):
         return
+    has_scope = any(link.restaurant_id is not None for link in user.user_roles) or any(
+        entry.is_active for entry in user.staff_entries
+    )
+    if has_scope:
+        raise AppError(
+            "FORBIDDEN",
+            "That restaurant belongs to a different kitchen. Your spoon stays here.",
+            403,
+        )
     if permission and has_permission(user, permission):
         return
     raise AppError(
