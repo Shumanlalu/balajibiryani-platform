@@ -4,6 +4,7 @@ Usage: python scripts/admin_check.py [base_url]
 """
 from __future__ import annotations
 
+import os
 import re
 import sys
 from pathlib import Path
@@ -33,7 +34,10 @@ def main() -> int:
 
         response = client.post(
             "/admin/login",
-            data={"username": "owner", "password": "Owner@12345"},
+            data={
+                "username": os.getenv("BALAJI_OWNER_USERNAME", "owner"),
+                "password": os.getenv("BALAJI_OWNER_PASSWORD", "Owner@12345"),
+            },
         )
         check(
             "owner cookie login",

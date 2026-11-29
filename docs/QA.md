@@ -15,7 +15,7 @@ Demo credentials are confined to local development and the isolated QA environme
 
 Run locally with `.\scripts\test.ps1`.
 
-Latest result: **10 passed** on 2026-11-29 after the preview-seeding change.
+Latest result: **16 passed** on 2026-11-29 after the authentication and verification-queue fixes.
 
 Coverage includes registration/login/refresh/lockout, password recovery, RBAC, MFA, restaurant availability rules, server-side pricing, coupons, idempotent order creation, the order state machine, approval/rejection, delivery assignment and OTP proof, chat restrictions, support tickets, and backups.
 
@@ -27,7 +27,7 @@ Run with:
 .\.venv\Scripts\python.exe scripts\smoke_test.py https://balajibiryani-platform-j9fkcci1y-shuman2.vercel.app
 ```
 
-Latest result: **27/27 checks passed** against the live isolated QA deployment.
+Latest result: **27/27 checks passed** against the live isolated QA deployment after the fixes.
 
 Verified sequence: public config and restaurant list, owner/customer/restaurant logins, menu, cart, server quote, order creation in `PENDING_APPROVAL`, idempotency, restaurant cannot bypass approval, admin approval, customer sees approved status, reject-after-approve blocked, kitchen prepare/ready, delivery partner list, admin assignment, partner login/accept, delivery record exposure, pickup OTP, delivered proof, and final `DELIVERED` status.
 
@@ -44,11 +44,19 @@ Latest results:
 - Isolated QA: **6/6 checks passed** — login page, HttpOnly cookie login, dashboard, 28 navigation pages, static assets, and seven cookie-only API calls.
 - Production: login page, owner cookie login, dashboard, 28 navigation pages, static assets, and seven cookie-only API calls all **PASS** using the real owner credentials from Vercel.
 
-The **Verification Queue** page now renders Approve/Decline buttons for pending restaurants and delivery partners. The same inline actions also appear on the Restaurants and Delivery Partners pages. Both actions call the existing permission-checked verification endpoints; Decline asks for an optional review note.
+The **Verification Queue** page renders Approve/Decline buttons for pending restaurants and delivery partners. The same inline actions also appear on the Restaurants and Delivery Partners pages. Both actions call the existing permission-checked verification endpoints; Decline asks for an optional review note. Queue load failures now render a visible error state instead of an empty list.
+
+Run the full A–D workflow test with:
+
+```powershell
+.\.venv\Scripts\python.exe scripts\verification_e2e.py https://balajibiryani-qa.vercel.app
+```
+
+Latest result: **32/32 checks passed** — authentication/logout/re-login/refresh, restaurant approval and customer visibility, rejection-reason persistence, delivery partner activation, document submission and review. The test creates clearly labelled disposable QA records and never deletes or edits existing accounts.
 
 ## APK verification
 
-`.\scripts\build-apks.ps1` rebuilt all six APKs after the latest Android fixes.
+`.\scripts\build-apks.ps1` rebuilt all six APKs after the logout/server-URL persistence fix.
 
 | Check | Result |
 |---|---|
@@ -81,7 +89,8 @@ Release page: <https://github.com/Shumanlalu/balajibiryani-platform/releases/tag
 |---|---|---|
 | Brand rename | PASS | No old brand tokens remain in app/admin sources |
 | One-click local start | PASS | Local server health 200, seed applied |
-| Backend pytest | PASS | 10 passed |
+| Backend pytest | PASS | 16 passed |
+| Auth + registration + verification E2E | PASS | 32/32 checks on isolated live QA deployment |
 | Remote order lifecycle | PASS | 27/27 checks on isolated live QA deployment |
 | Admin UI routes | PASS | 28/28 pages on QA and production |
 | Cookie API fallback | PASS | 7/7 endpoints on QA and production |
