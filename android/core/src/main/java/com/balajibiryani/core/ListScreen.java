@@ -14,6 +14,7 @@ import org.json.JSONObject;
 /** Generic, backend-driven list screen shared by all three apps. */
 public class ListScreen extends ApiActivity {
     private JSONArray items = new JSONArray();
+    private boolean resumedOnce;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -43,6 +44,14 @@ public class ListScreen extends ApiActivity {
         list.setOnItemClickListener(this::onItemClick);
         emptyView.setText(extra("emptyText").isEmpty() ? getString(R.string.core_empty) : extra("emptyText"));
         load();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Returning from a form or detail screen must show fresh backend data.
+        if (resumedOnce) load();
+        resumedOnce = true;
     }
 
     protected String endpoint() {

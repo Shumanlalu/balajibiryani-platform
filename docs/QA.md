@@ -15,9 +15,9 @@ Demo credentials are confined to local development and the isolated QA environme
 
 Run locally with `.\scripts\test.ps1`.
 
-Latest result: **16 passed** on 2026-11-29 after the authentication and verification-queue fixes.
+Latest result: **43 passed** on 2026-11-29 after the admin save, menu management, stock, contact-disclosure and polling fixes.
 
-Coverage includes registration/login/refresh/lockout, password recovery, RBAC, MFA, restaurant availability rules, server-side pricing, coupons, idempotent order creation, the order state machine, approval/rejection, delivery assignment and OTP proof, chat restrictions, support tickets, and backups.
+Coverage includes registration/login/refresh/lockout, password recovery, RBAC, MFA, restaurant availability rules, server-side pricing, coupons, idempotent order creation, the order state machine, approval/rejection, delivery assignment and OTP proof, chat restrictions, support tickets, backups, admin restaurant editing/slug validation, menu image upload, category toggling, tracked stock reservation/restoration, item prep-time ETA, order-scoped contact disclosure, conditional live-map polling, admin date filters and partial menu PATCH semantics.
 
 ## Remote HTTP smoke test
 

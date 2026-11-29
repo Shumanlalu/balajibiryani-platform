@@ -126,6 +126,34 @@ public final class ApiClient {
     public Object put(String path, JSONObject body) throws AppError { return request("PUT", path, body, null, true); }
     public Object delete(String path) throws AppError { return request("DELETE", path, null, null, true); }
 
+    /** Multipart image upload with the same auth, refresh and envelope handling as JSON calls. */
+    public Object postImage(String path, byte[] bytes, String mime, String filename) throws AppError {
+        String boundary = "----BalajiBiryani" + java.util.UUID.randomUUID().toString().replace("-", "");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try {
+            writeAscii(out, "--" + boundary + "\r\n");
+            writeAscii(out, "Content-Disposition: form-data; name=\"file\"; filename=\"" + filename + "\"\r\n");
+            writeAscii(out, "Content-Type: " + mime + "\r\n\r\n");
+            out.write(bytes);
+            writeAscii(out, "\r\n--" + boundary + "--\r\n");
+        } catch (IOException e) {
+            throw AppError.from(e);
+        }
+        String contentType = "multipart/form-data; boundary=" + boundary;
+        Response first = once("POST", path, null, out.toByteArray(), contentType, null, true, null);
+        if (first.status != 401 || session.getRefresh().isEmpty()) return finish(first);
+        if (!refresh()) {
+            session.clear();
+            throw new AppError("Your session expired. Please sign in again.", "AUTH_EXPIRED", false, "", "", 401);
+        }
+        Response second = once("POST", path, null, out.toByteArray(), contentType, null, true, null);
+        return finish(second);
+    }
+
+    private static void writeAscii(ByteArrayOutputStream out, String value) throws IOException {
+        out.write(value.getBytes(StandardCharsets.US_ASCII));
+    }
+
     public JSONObject supportConfig() throws AppError {
         JSONObject envelope = Json.object(once("GET", "/support/config", null, null, false).body);
         JSONObject cfg = Json.object(envelope.opt("data"));
@@ -197,11 +225,16 @@ public final class ApiClient {
 
     private Response once(String method, String path, JSONObject body, String idempotencyKey, boolean authenticated)
             throws AppError {
-        return once(method, path, body, idempotencyKey, authenticated, null);
+        return once(method, path, body, null, null, idempotencyKey, authenticated, null);
     }
 
     private Response once(String method, String path, JSONObject body, String idempotencyKey, boolean authenticated,
                           String ifNoneMatch) throws AppError {
+        return once(method, path, body, null, null, idempotencyKey, authenticated, ifNoneMatch);
+    }
+
+    private Response once(String method, String path, JSONObject body, byte[] rawBody, String contentType,
+                          String idempotencyKey, boolean authenticated, String ifNoneMatch) throws AppError {
         HttpURLConnection conn = null;
         if (baseUrl == null || baseUrl.isEmpty()) {
             throw new AppError(
@@ -231,12 +264,14 @@ public final class ApiClient {
             if (ifNoneMatch != null && !ifNoneMatch.isEmpty()) {
                 conn.setRequestProperty("If-None-Match", ifNoneMatch);
             }
-            boolean hasBody = body != null && ("POST".equals(method) || "PATCH".equals(method) || "PUT".equals(method)
-                    || "DELETE".equals(method));
-            if (hasBody) {
-                conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            boolean allowsBody = "POST".equals(method) || "PATCH".equals(method) || "PUT".equals(method)
+                    || "DELETE".equals(method);
+            byte[] bytes = rawBody != null ? rawBody
+                    : (body != null ? body.toString().getBytes(StandardCharsets.UTF_8) : null);
+            if (bytes != null && allowsBody) {
+                conn.setRequestProperty("Content-Type",
+                        contentType == null ? "application/json; charset=utf-8" : contentType);
                 conn.setDoOutput(true);
-                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
                 conn.setFixedLengthStreamingMode(bytes.length);
                 OutputStream os = conn.getOutputStream();
                 try {

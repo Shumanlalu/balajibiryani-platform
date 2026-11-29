@@ -40,6 +40,7 @@ nav{padding:8px 10px 20px;flex:1}
 .head-actions{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
 .btn{border:1px solid transparent;border-radius:9px;padding:9px 15px;cursor:pointer;font-weight:600;font-size:13px;display:inline-flex;align-items:center;justify-content:center;gap:6px;transition:transform .1s,background .12s}
 .btn:active{transform:translateY(1px)}
+.btn:disabled{opacity:.6;cursor:not-allowed;transform:none}
 .btn.primary{background:var(--orange);color:#fff}
 .btn.primary:hover{background:var(--orange-dark)}
 .btn.ghost{background:#fff;border-color:var(--line);color:var(--ink)}

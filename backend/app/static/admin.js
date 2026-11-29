@@ -141,9 +141,25 @@ function closeModal() {
 document.addEventListener('DOMContentLoaded', () => {
   // Safety: never leave the dialog covering the page on a fresh load.
   if ($('modal') && !$('modalBody')?.innerHTML.trim()) $('modal').hidden = true;
+  let modalSaveInFlight = false;
   $('modalSave')?.addEventListener('click', async () => {
+    if (modalSaveInFlight) return;
     const handler = window.__modalSaveHandler;
-    if (typeof handler === 'function') await handler();
+    if (typeof handler !== 'function') {
+      toast('Nothing to save in this dialog.', true);
+      return;
+    }
+    const button = $('modalSave');
+    const originalText = button.textContent;
+    modalSaveInFlight = true;
+    button.disabled = true;
+    button.textContent = 'Saving…';
+    try { await handler(); }
+    finally {
+      modalSaveInFlight = false;
+      button.disabled = false;
+      button.textContent = originalText;
+    }
   });
   $('modalClose')?.addEventListener('click', closeModal);
   $('modalCancel')?.addEventListener('click', closeModal);

@@ -41,6 +41,7 @@ public final class AssignmentDetailActivity extends ApiActivity {
     private static final double MAX_SHAREABLE_ACCURACY_M = 200.0;
 
     private JSONObject assignment = new JSONObject();
+    private String failedAssignmentId = "";
     private JSONObject order = new JSONObject();
     private JSONObject latestTracking = new JSONObject();
 
@@ -109,6 +110,31 @@ public final class AssignmentDetailActivity extends ApiActivity {
 
     private void load() {
         String orderId = Json.str(assignment, "order_id");
+        String assignmentId = Json.str(assignment, "id");
+        if (orderId.isEmpty() && !assignmentId.isEmpty() && !assignmentId.equals(failedAssignmentId)) {
+            // Deep link with an assignment id only: resolve it from the scoped lists.
+            runApi(() -> new Object[]{
+                            ApiClient.get(this).get("/delivery/assignments?status=OFFERED"),
+                            ApiClient.get(this).get("/delivery/assignments?status=ACCEPTED"),
+                            ApiClient.get(this).get("/delivery/assignments?status=PICKED_UP"),
+                            ApiClient.get(this).get("/delivery/assignments?status=FAILED_DELIVERY")},
+                    parts -> {
+                        for (Object part : parts) {
+                            for (JSONObject row : Json.objects(part)) {
+                                if (assignmentId.equals(Json.str(row, "id"))) {
+                                    assignment = row;
+                                    break;
+                                }
+                            }
+                        }
+                        if (Json.str(assignment, "order_id").isEmpty()) {
+                            failedAssignmentId = assignmentId;
+                            toast("That assignment is no longer available.");
+                        }
+                        load();
+                    }, this::load);
+            return;
+        }
         if (Json.str(assignment, "id").isEmpty() && !orderId.isEmpty()) {
             runApi(() -> ApiClient.get(this).get(ApiClient.query("/delivery/assignments",
                     "status", "OFFERED")), data -> {
@@ -203,6 +229,9 @@ public final class AssignmentDetailActivity extends ApiActivity {
             fail.setOnClickListener(v -> openForm("failure_reason", "Failed attempt", "/fail"));
             root.addView(fail);
         }
+        Button callCustomer = Ui.button(this, "Call customer", false);
+        callCustomer.setOnClickListener(v -> openOrderContacts(Json.str(assignment, "order_id")));
+        root.addView(callCustomer);
         Button refresh = Ui.button(this, "Refresh", false);
         refresh.setOnClickListener(v -> load());
         root.addView(refresh);
@@ -289,7 +318,8 @@ public final class AssignmentDetailActivity extends ApiActivity {
 
     private static boolean isTerminal(String status) {
         return "DELIVERED".equals(status) || "CANCELLED".equals(status)
-                || "REJECTED".equals(status) || "FAILED_DELIVERY".equals(status);
+                || "REJECTED".equals(status) || "FAILED_DELIVERY".equals(status)
+                || "FAILED".equals(status);
     }
 
     private boolean online() {

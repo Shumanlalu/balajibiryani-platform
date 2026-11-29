@@ -16,6 +16,7 @@ public final class App extends Application {
         FormPresets.put("category",
                 Field.text("name", "Category name", true),
                 Field.area("description", "Description", "", false),
+                Field.image("image_url", "Category image"),
                 Field.number("sort_order", "Sort order", "0", false),
                 Field.toggle("is_active", "Active", true));
         FormPresets.put("item",
@@ -23,7 +24,7 @@ public final class App extends Application {
                 Field.area("description", "Description", "", false),
                 Field.number("price_cents", "Price in paise", "0", true),
                 Field.number("category_id", "Category id", "", false),
-                Field.text("image_url", "Image URL", "", false),
+                Field.image("image_url", "Dish photo"),
                 Field.toggle("is_vegetarian", "Vegetarian", true),
                 Field.toggle("is_available", "Available", true),
                 Field.toggle("track_stock", "Track stock", false),

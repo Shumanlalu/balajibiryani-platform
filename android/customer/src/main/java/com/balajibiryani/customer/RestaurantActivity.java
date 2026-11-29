@@ -25,7 +25,9 @@ public final class RestaurantActivity extends ApiActivity {
     private JSONArray cartItems = new JSONArray();
     private LinearLayout itemsBox;
     private LinearLayout filterBox;
+    private LinearLayout infoCard;
     private String filterCategory = "";
+    private boolean resumedOnce;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -45,6 +47,13 @@ public final class RestaurantActivity extends ApiActivity {
         load();
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (resumedOnce) load();
+        resumedOnce = true;
+    }
+
     private void load() {
         String id = extra("id");
         runApi(() -> new Object[]{
@@ -54,16 +63,19 @@ public final class RestaurantActivity extends ApiActivity {
                 parts -> {
                     JSONObject restaurant = Json.object(parts[0]);
                     if (restaurant.length() > 0) {
-                        LinearLayout card = Ui.card(this);
-                        card.addView(Ui.text(this, Json.str(restaurant, "name"), 17, true,
+                        if (infoCard == null) {
+                            infoCard = Ui.card(this);
+                            root.addView(infoCard, 1);
+                        }
+                        infoCard.removeAllViews();
+                        infoCard.addView(Ui.text(this, Json.str(restaurant, "name"), 17, true,
                                 getResources().getColor(com.balajibiryani.core.R.color.bb_ink)));
                         String desc = Json.str(restaurant, "description", "address_line");
-                        if (!desc.isEmpty()) card.addView(Ui.text(this, desc, 13, false,
+                        if (!desc.isEmpty()) infoCard.addView(Ui.text(this, desc, 13, false,
                                 getResources().getColor(com.balajibiryani.core.R.color.bb_muted)));
-                        Ui.addPair(this, card, "City", Json.str(restaurant, "city"));
-                        Ui.addPair(this, card, "Prep time", Json.str(restaurant, "prep_time_min") + " min");
-                        Ui.addPair(this, card, "Open", Json.bool(restaurant, "is_open") ? "Yes" : "No");
-                        root.addView(card, 1);
+                        Ui.addPair(this, infoCard, "City", Json.str(restaurant, "city"));
+                        Ui.addPair(this, infoCard, "Prep time", Json.str(restaurant, "prep_time_min") + " min");
+                        Ui.addPair(this, infoCard, "Open", Json.bool(restaurant, "is_open") ? "Yes" : "No");
                     }
                     extractMenu(parts[1]);
                     cartItems = Json.array(Json.object(parts[2]).opt("items"));

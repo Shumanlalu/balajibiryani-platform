@@ -294,6 +294,10 @@ class CategoryIn(InModel):
     sort_order: int = 0
 
 
+class CategoryActiveIn(InModel):
+    is_active: bool
+
+
 class ItemIn(InModel):
     name: str
     description: str | None = None
@@ -306,6 +310,29 @@ class ItemIn(InModel):
     stock_qty: int = 0
     prep_time_min: int = 10
     sort_order: int = 0
+
+
+class CategoryPatchIn(InModel):
+    name: str | None = None
+    description: str | None = None
+    image_url: str | None = None
+    is_active: bool | None = None
+    schedule_json: dict[str, Any] | None = None
+    sort_order: int | None = None
+
+
+class ItemPatchIn(InModel):
+    name: str | None = None
+    description: str | None = None
+    price_cents: int | None = Field(default=None, ge=0)
+    category_id: int | None = None
+    image_url: str | None = None
+    is_available: bool | None = None
+    is_vegetarian: bool | None = None
+    track_stock: bool | None = None
+    stock_qty: int | None = None
+    prep_time_min: int | None = None
+    sort_order: int | None = None
 
 
 class CustomizationsIn(InModel):

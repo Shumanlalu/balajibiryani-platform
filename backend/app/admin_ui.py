@@ -65,8 +65,19 @@ SECTIONS: dict[str, dict[str, Any]] = {
     },
     "restaurants": {
         "endpoint": f"{API}/admin/restaurants", "title": "Restaurants",
-        "columns": ["id", "name", "slug", "city", "approval_status", "is_open", "busy_mode", "created_at"],
-        "fields": [("name", "text"), ("description", "textarea"), ("phone", "text"), ("email", "email"), ("city", "text"), ("address_line", "text"), ("prep_time_min", "number"), ("capacity", "number"), ("approval_status", "select:PENDING,APPROVED,REJECTED"), ("is_open", "checkbox"), ("busy_mode", "checkbox")],
+        "columns": ["id", "name", "slug", "city", "approval_status", "is_open", "is_paused", "busy_mode"],
+        "fields": [
+            ("name", "text"), ("description", "textarea"), ("phone", "text"),
+            ("email", "email"), ("city", "text"), ("pincode", "text"),
+            ("address_line", "text"), ("prep_time_min", "number"), ("capacity", "number"),
+            ("latitude", "number"), ("longitude", "number"), ("geo_accuracy_m", "number"),
+            ("logo_url", "text"), ("banner_url", "text"),
+            ("is_open", "checkbox"), ("is_paused", "checkbox"), ("busy_mode", "checkbox"),
+        ],
+        "required": ["name"],
+        "positive_int": ["prep_time_min", "capacity"],
+        "optional_number": ["latitude", "longitude", "geo_accuracy_m"],
+        "email_fields": ["email"],
         "verify": "restaurant",
         "deletable": False,
     },
@@ -338,5 +349,9 @@ async def section_page(request: Request, section: str):
         return _page(request, section, context)
     cfg = SECTIONS.get(section)
     if not cfg:
-        return _page(request, "generic", {"me": me, "section": section, "config": {"title": nav_item[1], "endpoint": f"{API}/admin/{section}", "columns": [], "fields": [], "deletable": False}})
+        return _page(request, "generic", {"me": me, "section": section, "config": {"title": nav_item[1], "endpoint": f"{API}/admin/{section}", "columns": [], "fields": [], "deletable": False, "can_manage": False}})
+    view_permission = nav_item[3]
+    manage_permission = view_permission[:-5] + ".manage" if view_permission.endswith(".view") else view_permission
+    cfg = dict(cfg)
+    cfg["can_manage"] = _can(me, manage_permission)
     return _page(request, "generic", {"me": me, "section": section, "config": cfg})

@@ -24,6 +24,7 @@ public final class DashboardActivity extends ApiActivity {
     private Switch onlineSwitch;
     private boolean settingSwitch;
     private boolean approved;
+    private boolean resumedOnce;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -106,6 +107,13 @@ public final class DashboardActivity extends ApiActivity {
         load();
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (resumedOnce) load();
+        resumedOnce = true;
+    }
+
     private void setOnline(boolean value) {
         try {
             JSONObject body = new JSONObject();
@@ -167,7 +175,7 @@ public final class DashboardActivity extends ApiActivity {
     }
 
     private void loadAssignments() {
-        runQuiet(() -> new Object[]{
+        runApi(() -> new Object[]{
                 ApiClient.get(this).get(ApiClient.query("/delivery/assignments",
                         "status", "OFFERED", "limit", "20")),
                 ApiClient.get(this).get(ApiClient.query("/delivery/assignments",

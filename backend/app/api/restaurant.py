@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from typing import TypeVar
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, File, Request
 from fastapi import UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -30,13 +30,16 @@ from app.models import (
 )
 from app.schemas import (
     AvailabilityIn,
+    CategoryActiveIn,
     CategoryIn,
+    CategoryPatchIn,
     CustomizationsIn,
     HolidayIn,
     HolidaysIn,
     HourIn,
     HoursIn,
     ItemIn,
+    ItemPatchIn,
     RestaurantPatchIn,
     RestaurantRegisterIn,
     StaffIn,
@@ -362,6 +365,23 @@ def ready_order(order_id: int, user: CurrentUser, db: Session = Depends(get_db))
 # ---------------------------------------------------------------------------
 # Menu management
 # ---------------------------------------------------------------------------
+@router.post("/restaurant/mine/uploads/images")
+async def upload_menu_image(
+    request: Request,
+    user: CurrentUser,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+):
+    """Store a validated menu image for the signed-in kitchen. No fake uploads."""
+    restaurant = my_restaurant(user, db)
+    path = save_upload(file, "images", IMAGE_EXTS, "image/")
+    url = public_path(path)
+    db.flush()
+    write_audit(db, request, user, "upload_menu_image", "restaurants", restaurant.id, {"url": url})
+    db.commit()
+    return ok({"path": path, "url": url}, 201)
+
+
 @router.get("/restaurant/mine/categories")
 def list_categories(user: CurrentUser, db: Session = Depends(get_db)):
     restaurant = my_restaurant(user, db)
@@ -389,11 +409,24 @@ async def patch_category(
     row = db.get(Category, category_id)
     if row is None or row.restaurant_id != restaurant.id:
         raise AppError("NOT_FOUND", "That category isn't on your menu.", 404)
-    data = (await read_payload(request, CategoryIn)).model_dump(exclude_none=True)
+    data = (await read_payload(request, CategoryPatchIn)).model_dump(exclude_unset=True)
     if "schedule_json" in data:
         data["schedule_json"] = json.dumps(data["schedule_json"], ensure_ascii=False)
     for key, value in data.items():
         setattr(row, key, value)
+    db.commit()
+    return ok(model_dict(row))
+
+
+@router.post("/restaurant/mine/categories/{category_id}/toggle")
+def toggle_category(
+    category_id: int, payload: CategoryActiveIn, user: CurrentUser, db: Session = Depends(get_db)
+):
+    restaurant = my_restaurant(user, db)
+    row = db.get(Category, category_id)
+    if row is None or row.restaurant_id != restaurant.id:
+        raise AppError("NOT_FOUND", "That category isn't on your menu.", 404)
+    row.is_active = payload.is_active
     db.commit()
     return ok(model_dict(row))
 
@@ -504,7 +537,7 @@ async def patch_item(item_id: int, request: Request, user: CurrentUser, db: Sess
     row = db.get(Item, item_id)
     if row is None or row.restaurant_id != restaurant.id:
         raise AppError("NOT_FOUND", "That item isn't on your menu.", 404)
-    data = (await read_payload(request, ItemIn)).model_dump(exclude_none=True)
+    data = (await read_payload(request, ItemPatchIn)).model_dump(exclude_unset=True)
     if data.get("category_id") is not None:
         category = db.get(Category, data["category_id"])
         if category is None or category.restaurant_id != restaurant.id:

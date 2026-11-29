@@ -28,6 +28,7 @@ public final class DashboardActivity extends ApiActivity {
     private Button menuButton;
     private boolean approved;
     private boolean settingSwitch;
+    private boolean resumedOnce;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -109,6 +110,13 @@ public final class DashboardActivity extends ApiActivity {
         load();
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (resumedOnce) load();
+        resumedOnce = true;
+    }
+
     private Switch toggle(String label, String field) {
         Switch s = new Switch(this);
         s.setText(label);
@@ -187,7 +195,7 @@ public final class DashboardActivity extends ApiActivity {
     }
 
     private void loadOrders() {
-        runQuiet(() -> ApiClient.get(this).get(ApiClient.query("/restaurant/mine/orders",
+        runApi(() -> ApiClient.get(this).get(ApiClient.query("/restaurant/mine/orders",
                 "status", "APPROVED", "limit", "20")), data -> {
             ordersBox.removeAllViews();
             JSONArray orders = Json.array(data);

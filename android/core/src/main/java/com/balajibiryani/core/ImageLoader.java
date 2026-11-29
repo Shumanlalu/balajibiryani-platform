@@ -42,24 +42,32 @@ public final class ImageLoader {
             view.setImageDrawable(new ColorDrawable(context.getResources().getColor(R.color.bb_line)));
             return;
         }
-        view.setTag(url);
-        Bitmap cached = memory.get(url);
+        String resolvedUrl = url;
+        if (!resolvedUrl.startsWith("http://") && !resolvedUrl.startsWith("https://")) {
+            String base = ApiClient.resolveBaseUrl(context);
+            int marker = base.indexOf("/api/");
+            if (marker > 0) base = base.substring(0, marker);
+            resolvedUrl = base + (resolvedUrl.startsWith("/") ? "" : "/") + resolvedUrl;
+        }
+        final String imageUrl = resolvedUrl;
+        view.setTag(imageUrl);
+        Bitmap cached = memory.get(imageUrl);
         if (cached != null) {
             view.setImageBitmap(cached);
             return;
         }
         view.setImageDrawable(new ColorDrawable(context.getResources().getColor(R.color.bb_line)));
         Bg.run(() -> {
-                    Bitmap bitmap = fromDisk(url);
+                    Bitmap bitmap = fromDisk(imageUrl);
                     if (bitmap == null) {
-                        bitmap = download(url);
-                        if (bitmap != null) toDisk(url, bitmap);
+                        bitmap = download(imageUrl);
+                        if (bitmap != null) toDisk(imageUrl, bitmap);
                     }
-                    if (bitmap != null) memory.put(url, bitmap);
+                    if (bitmap != null) memory.put(imageUrl, bitmap);
                     return bitmap;
                 },
                 bitmap -> {
-                    if (bitmap != null && url.equals(view.getTag())) view.setImageBitmap(bitmap);
+                    if (bitmap != null && imageUrl.equals(view.getTag())) view.setImageBitmap(bitmap);
                 },
                 error -> { /* placeholder remains */ });
     }

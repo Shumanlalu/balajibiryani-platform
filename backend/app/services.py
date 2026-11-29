@@ -679,6 +679,16 @@ def _location_payload(db: Session, row: DeliveryLocation | None) -> dict[str, An
     }
 
 
+def _order_prep_minutes(db: Session, order: Order) -> int:
+    """Kitchen prep is the slowest dish in the order, never less than the kitchen baseline."""
+    baseline = order.restaurant.prep_time_min if order.restaurant else 0
+    item_ids = [line.item_id for line in order.items if line.item_id is not None]
+    if not item_ids:
+        return baseline
+    item_prep = db.scalar(select(func.max(Item.prep_time_min)).where(Item.id.in_(item_ids))) or 0
+    return max(int(baseline), int(item_prep))
+
+
 def _eta(route: dict[str, Any], location: dict[str, Any], drop: dict[str, float] | None,
          order: Order, db: Session, route_mode: str) -> tuple[int | None, str]:
     if location["available"] and not location["is_stale"] and drop:
@@ -689,9 +699,7 @@ def _eta(route: dict[str, Any], location: dict[str, Any], drop: dict[str, float]
             return max(1, math.ceil(float(duration) / 60)), "route_from_partner"
     duration = route.get("duration_s")
     if route.get("available") and duration:
-        prep = 0 if order.status in {"PICKED_UP", "DELIVERED"} else (
-            order.restaurant.prep_time_min if order.restaurant else 0
-        )
+        prep = 0 if order.status in {"PICKED_UP", "DELIVERED"} else _order_prep_minutes(db, order)
         return max(1, math.ceil((float(duration) + prep * 60) / 60)), "route_plus_prep"
     return None, "unavailable"
 
@@ -712,6 +720,8 @@ def tracking_payload(db: Session, order: Order, *, route_mode: str = "auto",
         "status": order.status,
         "pickup": pickup,
         "drop": drop,
+        # Phone numbers are deliberately excluded from polling payloads; the
+        # order-scoped /orders/{id}/contact endpoint handles disclosure.
         "partner": (
             {"id": partner.id, "name": partner.full_name or partner.username}
             if partner else None
@@ -734,17 +744,28 @@ def _etag_state(value: Any) -> Any:
     return value
 
 
-def tracking_http_response(db: Session, order: Order, request: Request, *,
-                           route_mode: str = "auto", compact: bool = False) -> Response:
-    payload = tracking_payload(db, order, route_mode=route_mode, compact=compact)
+def payload_etag(payload: Any) -> str:
     fingerprint = hashlib.sha256(
         json.dumps(_etag_state(payload), sort_keys=True, default=str).encode("utf-8")
     ).hexdigest()
-    etag = f'"{fingerprint[:24]}"'
-    headers = {"ETag": etag, "Cache-Control": "no-store"}
-    if request.headers.get("if-none-match") == etag:
+    return f'"{fingerprint[:24]}"'
+
+
+def conditional_ok(payload: Any, request: Request, *, extra_headers: dict[str, str] | None = None) -> Response:
+    """Shared no-store ETag response so every polling client gets real 304s."""
+    headers = {"ETag": payload_etag(payload), "Cache-Control": "no-store"}
+    if extra_headers:
+        headers.update(extra_headers)
+    if request.headers.get("if-none-match") == headers["ETag"]:
         return Response(status_code=304, headers=headers)
     return ok(payload, headers=headers)
+
+
+def tracking_http_response(db: Session, order: Order, request: Request, *,
+                           route_mode: str = "auto", compact: bool = False) -> Response:
+    return conditional_ok(
+        tracking_payload(db, order, route_mode=route_mode, compact=compact), request
+    )
 
 
 def live_deliveries(db: Session) -> list[dict[str, Any]]:
@@ -813,6 +834,7 @@ def build_order_line(db: Session, item_id: int, quantity: int, options: list[int
     return {
         "item_id": item.id,
         "name_snapshot": item.name,
+        "track_stock": bool(item.track_stock),
         "image_url": item.image_url,
         "unit_price_cents": unit,
         "base_price_cents": item.price_cents,
@@ -948,6 +970,43 @@ TRANSITIONS: dict[str, set[str]] = {
 }
 TERMINAL = {"DELIVERED", "REJECTED", "CANCELLED"}
 
+# Once food is with the partner it has already been consumed; never add it back.
+RESTOCK_STATUSES = {"PENDING_APPROVAL", "APPROVED", "PREPARING", "READY_FOR_PICKUP", "ASSIGNED"}
+
+
+def reserve_order_stock(db: Session, lines: list[dict]) -> None:
+    """Atomically deduct tracked stock. A failed deduction aborts the whole order."""
+    for line in lines:
+        if not line.get("track_stock"):
+            continue
+        updated = (
+            db.query(Item)
+            .filter(
+                Item.id == line["item_id"],
+                Item.track_stock.is_(True),
+                Item.stock_qty >= line["quantity"],
+            )
+            .update(
+                {Item.stock_qty: Item.stock_qty - line["quantity"]},
+                synchronize_session=False,
+            )
+        )
+        if updated != 1:
+            raise AppError("OUT_OF_STOCK", "That dish just ran out. The chef sends their regrets.", 400)
+
+
+def restore_order_stock(db: Session, order: Order) -> None:
+    """Return reserved stock when an order is cancelled before pickup."""
+    if order.status not in RESTOCK_STATUSES:
+        return
+    for line in order.items:
+        if line.item_id is None:
+            continue
+        db.query(Item).filter(Item.id == line.item_id, Item.track_stock.is_(True)).update(
+            {Item.stock_qty: Item.stock_qty + line.quantity},
+            synchronize_session=False,
+        )
+
 
 def transition_order(
     db: Session,
@@ -963,6 +1022,8 @@ def transition_order(
             None,
             409,
         )
+    if to_status in ("CANCELLED", "REJECTED"):
+        restore_order_stock(db, order)
     order.status = to_status
     if to_status == "APPROVED":
         order.approved_at = utcnow()

@@ -11,7 +11,7 @@ This file exists so nothing is overstated. Everything below is a deliberate scop
 - **Background GPS tracking** — not included. The delivery app sends a real device position only while its assignment screen is foregrounded, permission is granted, the network is online and the delivery is active. Terminal transitions delete the current row; no location history is retained.
 - **Automated SMS OTP** — not included (would require a paid SMS provider). Delivery proof uses an in-app OTP shown to the customer and entered by the partner. Account recovery uses configured tokens/email, not paid SMS.
 - **Automated email delivery** — the panel has SMTP settings, but you must configure your own provider. No paid email service is bundled or required.
-- **Menu image upload from Android** — restaurant app accepts image URLs; binary upload endpoints exist in the API but the UI uses URLs to keep APKs and bandwidth light. Audio upload is available in the web panel.
+- **Menu image upload from Android** — the restaurant app now uploads real camera/gallery photos through `POST /api/v1/restaurant/mine/uploads/images` and stores the returned server path in `image_url`. Images are compressed before upload. On Vercel, persistent storage requires configuring Blob; local-disk uploads are ephemeral there. Audio upload is available in the web panel.
 - **Delivery assignment detail endpoint** — the delivery app reads its assignment list and then fetches `GET /orders/{id}` (authorized for the assigned partner) instead of a dedicated `/delivery/assignments/{id}` route.
 - **Chat for admins** — deliberately restricted. Even the Owner needs an explicit permission grant, a stated reason, and every access is audited.
 - **Paid/native Google maps SDKs** — not used. Android and the admin panel render OSM tiles with open-source MapLibre; geocoding/routing go through the backend's Nominatim/OSRM proxy. An external `geo:` intent remains available as a navigation fallback. MapLibre's BSD licensing and vendored web assets are documented in `docs/LOCATION_DESIGN.md`.
@@ -20,6 +20,7 @@ This file exists so nothing is overstated. Everything below is a deliberate scop
 ## Deliberate simplification
 
 - **Scheduling of menu items** — the schema supports a schedule JSON field, but the restaurant app exposes the essential controls (hours, holidays, pause, busy mode, availability, stock). Per-item day-part scheduling is API-ready, not UI-complete.
+- **Order contact disclosure** — customer/restaurant/rider phone numbers are not embedded in tracking or live-map payloads. Authorised participants open an audited, order-scoped contact endpoint and dial with `ACTION_DIAL`; there is no call permission, relay number or automatic call recording. Configure real `support.phone` before production use.
 - **Advanced BI dashboards** — analytics covers operational metrics with lightweight CSS charts. No external analytics SDK.
 - **Automated dispute adjudication** — reports and tickets are collected and managed by staff; decisions are human.
 - **COD reconciliation automation** — records and statuses exist; settlement is reviewed by finance admins in the panel.

@@ -102,3 +102,97 @@ def test_backup_audio_and_maintenance(client: TestClient, env):
             json={"enabled": False, "message": "Back to work"},
         )
     )
+
+
+def test_admin_restaurant_edit_saves_all_editable_fields(client: TestClient, env):
+    """Admin restaurant Save writes every form field without touching workflow state."""
+    owner = bearer(env["owner"])
+    restaurant_id = env["restaurant_id"]
+    path = f"/api/v1/admin/restaurants/{restaurant_id}"
+    before = unwrap(client.get(path, headers=owner))
+
+    updated = unwrap(
+        client.patch(
+            path,
+            headers=owner,
+            json={
+                "name": "Balaji Biryani Kitchen Updated",
+                "description": "Admin edit test",
+                "phone": "9876501111",
+                "email": "admin-edit@example.com",
+                "city": "Bhubaneswar",
+                "pincode": "751001",
+                "address_line": "12 Test Road",
+                "prep_time_min": 25,
+                "capacity": 31,
+                "latitude": 20.271912,
+                "longitude": 85.840317,
+                "geo_accuracy_m": 35,
+                "logo_url": "/uploads/images/logo.png",
+                "banner_url": "/uploads/images/banner.png",
+                "is_open": False,
+                "is_paused": True,
+                "busy_mode": True,
+                "approval_status": "REJECTED",
+            },
+        )
+    )
+    assert updated["name"] == "Balaji Biryani Kitchen Updated"
+    assert updated["description"] == "Admin edit test"
+    assert updated["phone"] == "9876501111"
+    assert updated["email"] == "admin-edit@example.com"
+    assert updated["city"] == "Bhubaneswar"
+    assert updated["pincode"] == "751001"
+    assert updated["address_line"] == "12 Test Road"
+    assert updated["prep_time_min"] == 25
+    assert updated["capacity"] == 31
+    assert updated["latitude"] == 20.271912
+    assert updated["longitude"] == 85.840317
+    assert updated["geo_accuracy_m"] == 35
+    assert updated["logo_url"] == "/uploads/images/logo.png"
+    assert updated["banner_url"] == "/uploads/images/banner.png"
+    assert updated["is_open"] is False
+    assert updated["is_paused"] is True
+    assert updated["busy_mode"] is True
+
+    after = unwrap(client.get(path, headers=owner))
+    assert after["slug"] == before["slug"]
+    assert after["approval_status"] == before["approval_status"]
+    assert after["verified_at"] == before["verified_at"]
+
+    restore = {
+        key: before[key]
+        for key in (
+            "name", "description", "phone", "email", "city", "pincode", "address_line",
+            "prep_time_min", "capacity", "latitude", "longitude", "geo_accuracy_m",
+            "logo_url", "banner_url", "is_open", "is_paused", "busy_mode",
+        )
+    }
+    unwrap(client.patch(path, headers=owner, json=restore))
+
+
+def test_admin_restaurant_edit_rejects_bad_numbers(client: TestClient, env):
+    owner = bearer(env["owner"])
+    path = f"/api/v1/admin/restaurants/{env['restaurant_id']}"
+    before = unwrap(client.get(path, headers=owner))
+    for bad in ({"prep_time_min": 0}, {"capacity": -1}, {"capacity": "abc"}, {"prep_time_min": 1.5}):
+        response = client.patch(path, headers=owner, json=bad)
+        assert response.status_code == 400, response.text
+    assert unwrap(client.get(path, headers=owner))["prep_time_min"] == before["prep_time_min"]
+    assert unwrap(client.get(path, headers=owner))["capacity"] == before["capacity"]
+
+
+def test_admin_restaurant_create_generates_slug(client: TestClient, env):
+    owner = bearer(env["owner"])
+    created = unwrap(
+        client.post(
+            "/api/v1/admin/restaurants",
+            headers=owner,
+            json={"name": "Admin Created Kitchen", "city": "Cuttack", "prep_time_min": 12, "capacity": 9},
+        ),
+        201,
+    )
+    assert created["slug"] == "admin-created-kitchen"
+    assert created["prep_time_min"] == 12
+    assert created["capacity"] == 9
+    assert client.delete(f"/api/v1/admin/restaurants/{created['id']}", headers=owner).status_code == 204

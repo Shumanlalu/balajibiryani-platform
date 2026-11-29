@@ -2,7 +2,7 @@
 {% block title %}{{ config.title }} · Balaji Biryani Admin{% endblock %}
 {% block crumb %}{{ config.title }}{% endblock %}
 {% block content %}
-<div class="page-head"><div><h1>{{ config.title }}</h1><p class="muted">Manage {{ config.title|lower }} records. Changes are checked by the server before they apply.</p></div><div class="head-actions"><button class="btn ghost" id="reloadBtn">↻ Refresh</button>{% if config.fields %}<button class="btn primary" id="newBtn">+ Add new</button>{% endif %}</div></div>
+<div class="page-head"><div><h1>{{ config.title }}</h1><p class="muted">Manage {{ config.title|lower }} records. Changes are checked by the server before they apply.</p></div><div class="head-actions"><button class="btn ghost" id="reloadBtn">↻ Refresh</button>{% if config.fields and config.can_manage != false %}<button class="btn primary" id="newBtn">+ Add new</button>{% endif %}</div></div>
 <section class="card">
   <div class="card-head"><h2 id="listTitle">All {{ config.title|lower }}</h2><span class="muted" id="countLabel"></span></div>
   <div id="list" class="table-wrap"><div class="loading">Loading {{ config.title|lower }}…</div></div>
@@ -22,16 +22,17 @@ function load() {
       empty: 'Nothing here yet. Add the first ' + PAGE_CONFIG.title.toLowerCase().replace(/s$/, '') + ' to get started.',
       actions: (row) => {
         const a = [];
-        if (PAGE_CONFIG.verify === 'restaurant' && ['PENDING','REJECTED'].includes(String(row.approval_status || 'PENDING'))) {
+        const canManage = PAGE_CONFIG.can_manage !== false;
+        if (canManage && PAGE_CONFIG.verify === 'restaurant' && ['PENDING','REJECTED'].includes(String(row.approval_status || 'PENDING'))) {
           a.push({label:'Approve', cls:'btn tiny primary', fn:() => verifyRow(row, true)});
           a.push({label:'Decline', cls:'btn tiny danger-ghost', fn:() => verifyRow(row, false)});
         }
-        if (PAGE_CONFIG.verify === 'partner' && !row.is_approved) {
+        if (canManage && PAGE_CONFIG.verify === 'partner' && !row.is_approved) {
           a.push({label:'Approve', cls:'btn tiny primary', fn:() => verifyRow(row, true)});
           a.push({label:'Decline', cls:'btn tiny danger-ghost', fn:() => verifyRow(row, false)});
         }
-        if (PAGE_CONFIG.fields.length) a.push({label:'Edit', cls:'btn tiny ghost', fn:() => openForm(row)});
-        if (PAGE_CONFIG.deletable) a.push({label:'Delete', cls:'btn tiny danger-ghost', fn:() => remove(row)});
+        if (canManage && PAGE_CONFIG.fields.length) a.push({label:'Edit', cls:'btn tiny ghost', fn:() => openForm(row)});
+        if (canManage && PAGE_CONFIG.deletable) a.push({label:'Delete', cls:'btn tiny danger-ghost', fn:() => remove(row)});
         return a;
       }
     });
@@ -46,30 +47,60 @@ function fieldHtml([key, spec], value) {
     const options = spec.slice(7).split(',');
     return `<label>${human(key)}<select id="${id}" name="${name}">${options.map(o => `<option value="${o}" ${String(v)===o?'selected':''}>${o}</option>`).join('')}</select></label>`;
   }
-  const type = ['number','email','password','date'].includes(spec) ? spec : 'text';
+  if (spec === 'number') return `<label>${human(key)}<input type="number" step="any" id="${id}" name="${name}" value="${esc(String(v))}"></label>`;
+  const type = ['email','password','date'].includes(spec) ? spec : 'text';
   return `<label>${human(key)}<input type="${type}" id="${id}" name="${name}" value="${esc(String(v))}"></label>`;
+}
+function formBody() {
+  const body = {};
+  document.querySelectorAll('#modalBody [name]').forEach(el => {
+    if (el.type === 'checkbox') body[el.name] = el.checked;
+    else if (el.type === 'number') body[el.name] = el.value === '' ? '' : Number(el.value);
+    else body[el.name] = el.value;
+  });
+  return body;
+}
+function validateBody(body) {
+  for (const key of (PAGE_CONFIG.required || [])) {
+    if (!String(body[key] ?? '').trim()) return human(key) + ' is required.';
+  }
+  for (const key of (PAGE_CONFIG.positive_int || [])) {
+    const n = body[key];
+    if (!Number.isInteger(n) || n <= 0) return human(key) + ' must be a whole number greater than 0.';
+  }
+  for (const key of (PAGE_CONFIG.optional_number || [])) {
+    if (body[key] !== '' && body[key] !== null && body[key] !== undefined && !Number.isFinite(body[key])) {
+      return human(key) + ' must be a valid number.';
+    }
+  }
+  for (const key of (PAGE_CONFIG.email_fields || [])) {
+    const value = String(body[key] || '').trim();
+    if (value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) return 'Enter a valid ' + human(key).toLowerCase() + '.';
+  }
+  return null;
+}
+async function saveFormHandler(row) {
+  const body = formBody();
+  const problem = validateBody(body);
+  if (problem) { toast(problem, true); return; }
+  const method = row ? 'PATCH' : 'POST';
+  const url = PAGE_CONFIG.endpoint + (row ? '/' + encodeURIComponent(row.id) : '');
+  try {
+    await api(url, {method, body});
+    closeModal();
+    toast(row ? 'Saved successfully.' : 'Created successfully.');
+    load();
+  } catch (e) { friendlyError(e); }
 }
 function openForm(row) {
   const isNew = !row;
   openModal(isNew ? 'Add ' + PAGE_CONFIG.title.replace(/s$/, '') : 'Edit #' + (row.id || row.public_id || ''),
     '<div class="form-grid">' + PAGE_CONFIG.fields.map(f => fieldHtml(f, row ? row[f[0]] : undefined)).join('') + '</div>');
   window.__editing = row || null;
+  window.__modalSaveHandler = () => saveFormHandler(row || null);
 }
 document.getElementById('newBtn')?.addEventListener('click', () => openForm(null));
 document.getElementById('reloadBtn').addEventListener('click', load);
-window.__modalSaveHandler = async () => {
-  const body = {};
-  document.querySelectorAll('#modalBody [name]').forEach(el => {
-    body[el.name] = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? Number(el.value) : el.value);
-  });
-  const row = window.__editing;
-  const method = row ? 'PATCH' : 'POST';
-  const url = PAGE_CONFIG.endpoint + (row ? '/' + encodeURIComponent(row.id) : '');
-  try {
-    await api(url, {method, body});
-    closeModal(); toast(row ? 'Saved successfully.' : 'Created successfully.'); load();
-  } catch (e) { friendlyError(e); }
-};
 async function remove(row) {
   if (!confirm('Remove this record? This cannot be undone.')) return;
   try { await api(PAGE_CONFIG.endpoint + '/' + encodeURIComponent(row.id), {method:'DELETE'}); toast('Removed.'); load(); }

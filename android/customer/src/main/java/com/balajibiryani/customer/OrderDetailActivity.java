@@ -69,7 +69,7 @@ public final class OrderDetailActivity extends ApiActivity {
                 renderTracking(payload);
             }
             @Override public void onError(AppError error) {
-                trackingText.setText("Live tracking is unavailable right now. Pull to refresh the order.");
+                trackingText.setText("Live tracking is unavailable right now. Use Refresh to try again.");
             }
         });
         load();
@@ -153,7 +153,13 @@ public final class OrderDetailActivity extends ApiActivity {
             Button chat = Ui.button(this, "Chat with delivery partner", true);
             chat.setOnClickListener(v -> start(ChatActivity.class, "id", extra("id")));
             root.addView(chat);
+            Button call = Ui.button(this, "Call delivery partner", false);
+            call.setOnClickListener(v -> openOrderContacts(extra("id")));
+            root.addView(call);
         }
+        Button callRestaurant = Ui.button(this, "Call restaurant", false);
+        callRestaurant.setOnClickListener(v -> openOrderContacts(extra("id")));
+        root.addView(callRestaurant);
         if (status.equals("PENDING_APPROVAL") || status.equals("APPROVED") || status.equals("PREPARING")) {
             Button cancel = Ui.button(this, "Cancel order", false);
             cancel.setOnClickListener(v -> openForm("cancel_reason", "Cancel order", "/orders/{id}/cancel", "POST"));

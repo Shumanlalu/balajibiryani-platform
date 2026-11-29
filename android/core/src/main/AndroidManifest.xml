@@ -2,6 +2,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <application>
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.balajibiryani.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/balajibiryani_provider_paths" />
+        </provider>
         <activity android:name="com.balajibiryani.core.SupportInfoActivity" android:exported="false" />
         <activity android:name="com.balajibiryani.core.SupportTicketActivity" android:exported="false" />
     </application>

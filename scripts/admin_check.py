@@ -24,7 +24,11 @@ def check(name: str, condition: bool, detail: str = "") -> None:
 
 def main() -> int:
     slugs = []
-    for slug in re.findall(r'^\s+\("([a-z_]+)",\s+"', UI_SOURCE.read_text(encoding="utf-8"), re.M):
+    source = UI_SOURCE.read_text(encoding="utf-8")
+    # Only the NAV block contains page slugs; SECTIONS also has form-field
+    # tuples that look identical to this pattern.
+    nav_block = source.split("NAV = [", 1)[1].split("]", 1)[0]
+    for slug in re.findall(r'^\s+\("([a-z_]+)",\s+"', nav_block, re.M):
         if slug not in slugs:
             slugs.append(slug)
 

@@ -1,6 +1,7 @@
 """Customer-facing addresses, cart, orders, chat, notifications and support."""
 from __future__ import annotations
 
+import re
 from datetime import timedelta
 from typing import Any
 
@@ -49,6 +50,7 @@ from app.schemas import (
 )
 from app.security import (
     CurrentUser,
+    check_rate_limit,
     has_permission,
     public_id,
     require_approved,
@@ -68,6 +70,7 @@ from app.services import (
     notify,
     notify_order_participants,
     price_order,
+    reserve_order_stock,
     serialize_order,
     ticket_number,
     tracking_http_response,
@@ -339,6 +342,7 @@ def create_order(
         for entry in cart.items
     ]
     breakdown = price_order(db, restaurant.id, lines, payload.coupon_code)
+    reserve_order_stock(db, lines)
     address_snapshot = model_dict(address)
     policy_snapshot = {
         "fees": {
@@ -472,6 +476,95 @@ def my_orders(
 def order_detail(order_id: int, user: CurrentUser, db: Session = Depends(get_db)):
     _active(user)
     return ok(serialize_order(_order_access(db, order_id, user), db))
+
+
+def _mask_phone(value: str | None) -> str:
+    if not value:
+        return ""
+    digits = re.sub(r"\D", "", value)
+    return "••••" + (digits[-4:] if len(digits) >= 4 else digits)
+
+
+def _contact(label: str, name: str, phone: str | None) -> dict[str, str] | None:
+    if not phone:
+        return None
+    return {
+        "label": label,
+        "name": name,
+        "phone": phone,
+        "masked": _mask_phone(phone),
+        "tel": "tel:" + re.sub(r"[\s-]", "", phone),
+    }
+
+
+@router.get("/orders/{order_id}/contact")
+def order_contact(
+    order_id: int, request: Request, user: CurrentUser, db: Session = Depends(get_db)
+):
+    """Order-scoped contact disclosure. Never returned by polling/tracking endpoints."""
+    _active(user)
+    check_rate_limit(f"order:contact:{user.id}", 30, 60)
+    order = _order_access(db, order_id, user)
+
+    is_customer = order.user_id == user.id
+    is_partner = order.delivery is not None and order.delivery.partner_id == user.id
+    is_restaurant = (
+        order.restaurant_id is not None and order.restaurant_id in restaurant_scope_ids(user)
+    )
+    is_admin = has_permission(user, "orders.view", "*") and not (
+        is_customer or is_partner or is_restaurant
+    )
+    if not (is_customer or is_partner or is_restaurant or is_admin):
+        raise AppError("FORBIDDEN", "This order belongs to someone else's thali.", 403)
+
+    snapshot = jloads(order.address_snapshot_json, {})
+    if not isinstance(snapshot, dict):
+        snapshot = {}
+    customer_name = (
+        snapshot.get("full_name")
+        or (order.user.full_name if order.user else None)
+        or (order.user.username if order.user else "Customer")
+    )
+    customer_phone = snapshot.get("contact") or (order.user.phone if order.user else None)
+
+    partner = db.get(User, order.delivery.partner_id) if order.delivery is not None else None
+    partner_contact = _contact(
+        "Delivery partner",
+        (partner.full_name or partner.username) if partner else "Delivery partner",
+        partner.phone if partner else None,
+    )
+    restaurant_contact = _contact(
+        "Restaurant",
+        order.restaurant.name if order.restaurant else "Restaurant",
+        order.restaurant.phone if order.restaurant else None,
+    )
+    customer_contact = _contact("Customer", customer_name, customer_phone)
+
+    contacts: list[dict[str, str]] = []
+    if is_customer or is_admin or is_restaurant:
+        if partner_contact:
+            contacts.append(partner_contact)
+    if is_customer or is_admin:
+        if restaurant_contact:
+            contacts.append(restaurant_contact)
+    if is_partner or is_restaurant or is_admin:
+        if customer_contact:
+            contacts.append(customer_contact)
+
+    role = (
+        "customer" if is_customer else "partner" if is_partner
+        else "restaurant" if is_restaurant else "admin"
+    )
+    audit(db, request, user, "CONTACT_VIEW", "order", order.id, {"viewer_role": role})
+    db.commit()
+    return ok(
+        {
+            "order_id": order.id,
+            "public_id": order.public_id,
+            "viewer_role": role,
+            "contacts": contacts,
+        }
+    )
 
 
 @router.get("/orders/{order_id}/tracking")

@@ -104,6 +104,9 @@ public final class RestaurantOrderActivity extends ApiActivity {
         }
         if ("APPROVED".equals(status)) action("Start preparing", "/orders/{id}/prepare");
         if ("PREPARING".equals(status)) action("Mark ready for pickup", "/orders/{id}/ready");
+        Button call = Ui.button(this, "Call customer", false);
+        call.setOnClickListener(v -> openOrderContacts(Json.str(order, "id", "public_id")));
+        root.addView(call);
         Button refresh = Ui.button(this, "Refresh", false);
         refresh.setOnClickListener(v -> load());
         root.addView(refresh);

@@ -26,6 +26,7 @@ public final class HomeActivity extends ApiActivity {
     private EditText searchField;
     private Button cartButton;
     private String category = "";
+    private boolean resumedOnce;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -88,9 +89,20 @@ public final class HomeActivity extends ApiActivity {
         loadRestaurants();
     }
 
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (resumedOnce) {
+            loadBanners();
+            loadCategories();
+            loadRestaurants();
+        }
+        resumedOnce = true;
+    }
+
     private void openList(String endpoint, String title, String detail, String idKey, String endKey) {
         start(com.balajibiryani.core.ListScreen.class,
-                "title", title, "endpoint", endpoint, "titleKey", "name",
+                "title", title, "endpoint", endpoint, "titleKey", "public_id",
                 "subKey", "created_at", "endKey", endKey,
                 "detailActivity", "com.balajibiryani.customer." + detail, "idKey", idKey);
     }

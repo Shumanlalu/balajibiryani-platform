@@ -1,14 +1,19 @@
 package com.balajibiryani.core;
 
+import android.app.AlertDialog;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Bundle;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.TextView;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.UUID;
 
 /** Convenience base for data-driven screens. */
@@ -72,5 +77,42 @@ public abstract class ApiActivity extends BaseActivity {
         Intent i = new Intent(this, activity);
         for (int n = 0; n + 1 < extras.length; n += 2) i.putExtra(extras[n], extras[n + 1]);
         startActivityForResult(i, requestCode);
+    }
+
+    /**
+     * Opens the order-scoped contact picker. Numbers come from the authenticated
+     * backend endpoint and are never embedded in polling/tracking payloads.
+     */
+    protected void openOrderContacts(String orderId) {
+        runApi(() -> ApiClient.get(this).get("/orders/" + orderId + "/contact"), data -> {
+            JSONArray contacts = Json.array(Json.object(data).opt("contacts"));
+            if (contacts.length() == 0) {
+                toast("No contact number is available for this order yet.");
+                return;
+            }
+            final List<String> tels = new ArrayList<>();
+            List<String> labels = new ArrayList<>();
+            for (int i = 0; i < contacts.length(); i++) {
+                JSONObject contact = Json.object(contacts.opt(i));
+                String name = Json.str(contact, "name");
+                String masked = Json.str(contact, "masked");
+                String label = Json.str(contact, "label", "Contact");
+                labels.add(label + (name.isEmpty() ? "" : " · " + name)
+                        + (masked.isEmpty() ? "" : " · " + masked));
+                tels.add(Json.str(contact, "tel"));
+            }
+            new AlertDialog.Builder(this).setTitle("Call")
+                    .setItems(labels.toArray(new String[0]), (dialog, which) -> {
+                        if (which < 0 || which >= tels.size()) return;
+                        String tel = tels.get(which);
+                        if (tel.isEmpty()) return;
+                        try {
+                            startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse(tel)));
+                        } catch (Exception e) {
+                            toast("No phone app is installed.");
+                        }
+                    })
+                    .setNegativeButton("Cancel", null).show();
+        }, null);
     }
 }

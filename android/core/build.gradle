@@ -20,4 +20,6 @@ android {
 dependencies {
     // Open-source maps: MapLibre Android + OpenStreetMap tiles. No paid SDK.
     api 'org.maplibre.gl:android-sdk:11.11.0'
+    // FileProvider shares the temporary camera photo with the system camera app.
+    implementation 'androidx.core:core:1.13.1'
 }

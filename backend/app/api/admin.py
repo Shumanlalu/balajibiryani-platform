@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -13,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Body, Depends, File, Form, Query, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import and_, delete as sql_delete
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
@@ -73,6 +75,7 @@ from app.security import (
 from app.services import (
     assign_partner,
     audit,
+    conditional_ok,
     create_refund,
     get_config,
     iso,
@@ -83,6 +86,7 @@ from app.services import (
     serialize_coupon,
     serialize_order,
     serialize_restaurant,
+    slugify,
     serialize_user,
     set_config,
     transition_order,
@@ -140,6 +144,9 @@ WORKFLOW_PROTECTED: dict[str, set[str]] = {
     "refunds": {"status", "amount_cents", "provider_ref"},
     "verifications": {"status", "reviewed_by", "reviewed_at", "note"},
     "roles": {"is_system"},
+    # Approval is a workflow action handled by /admin/restaurants/{id}/verify.
+    # These fields must never be changed by generic form saves.
+    "restaurants": {"owner_user_id", "approval_status", "verified_at", "avg_rating", "created_at", "updated_at"},
 }
 
 
@@ -286,18 +293,22 @@ def dashboard(
 
 @router.get("/admin/live-deliveries")
 def live_delivery_map(
+    request: Request,
     user: User = Depends(require_permission("delivery.live_view")),
     db: Session = Depends(get_db),
 ):
     """Current delivery positions for authorized operations staff only."""
     check_rate_limit(f"admin:live:{user.id}", limit=60, window_seconds=60)
     items = live_deliveries(db)
-    return ok({
-        "items": items,
-        "total": len(items),
-        "server_time": iso(utcnow()),
-        "note": "Current positions only; no location history is stored or returned.",
-    })
+    return conditional_ok(
+        {
+            "items": items,
+            "total": len(items),
+            "server_time": iso(utcnow()),
+            "note": "Current positions only; no location history is stored or returned.",
+        },
+        request,
+    )
 
 
 @router.get("/admin/analytics")
@@ -1268,6 +1279,93 @@ def process_deletion(
 
 
 # ---------------------------------------------------------------------------
+# Restaurant-specific validation for the generic admin editor
+# ---------------------------------------------------------------------------
+_RESTAURANT_STRING_LIMITS = {
+    "name": 200, "slug": 200, "phone": 40, "email": 255,
+    "address_line": 400, "city": 120, "pincode": 20,
+    "logo_url": 500, "banner_url": 500,
+}
+
+
+def _positive_int(value: Any, label: str) -> int:
+    if value is None or value == "" or isinstance(value, bool):
+        raise AppError("VALIDATION_ERROR", f"{label} must be a whole number greater than 0.", 400)
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise AppError("VALIDATION_ERROR", f"{label} must be a whole number greater than 0.", 400)
+    if not math.isfinite(number) or not number.is_integer() or number <= 0:
+        raise AppError("VALIDATION_ERROR", f"{label} must be a whole number greater than 0.", 400)
+    return int(number)
+
+
+def _optional_float(value: Any, label: str, low: float, high: float) -> float | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, bool):
+        raise AppError("VALIDATION_ERROR", f"{label} must be a valid number.", 400)
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise AppError("VALIDATION_ERROR", f"{label} must be a valid number.", 400)
+    if not math.isfinite(number) or number < low or number > high:
+        raise AppError("VALIDATION_ERROR", f"{label} must be between {low} and {high}.", 400)
+    return number
+
+
+def _validate_restaurant_payload(
+    db: Session,
+    data: dict[str, Any],
+    *,
+    creating: bool = False,
+    item_id: Any = None,
+) -> dict[str, Any]:
+    """Validate and normalise values written by the admin restaurant form."""
+    clean = dict(data)
+    for key, limit in _RESTAURANT_STRING_LIMITS.items():
+        if key not in clean or clean[key] is None:
+            continue
+        if not isinstance(clean[key], str):
+            raise AppError("VALIDATION_ERROR", f"{key.replace('_', ' ').title()} must be text.", 400)
+        clean[key] = clean[key].strip()
+        if len(clean[key]) > limit:
+            raise AppError("VALIDATION_ERROR", f"{key.replace('_', ' ').title()} is too long.", 400)
+    if "name" in clean or creating:
+        if not str(clean.get("name") or "").strip():
+            raise AppError("VALIDATION_ERROR", "Restaurant name is required.", 400)
+    if clean.get("email"):
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", clean["email"]):
+            raise AppError("VALIDATION_ERROR", "Enter a valid email address.", 400)
+    for key in ("prep_time_min", "capacity"):
+        if key in clean:
+            clean[key] = _positive_int(clean[key], key.replace("_", " ").title())
+    if "latitude" in clean:
+        clean["latitude"] = _optional_float(clean["latitude"], "Latitude", -90, 90)
+    if "longitude" in clean:
+        clean["longitude"] = _optional_float(clean["longitude"], "Longitude", -180, 180)
+    if "geo_accuracy_m" in clean:
+        clean["geo_accuracy_m"] = _optional_float(clean["geo_accuracy_m"], "Location accuracy", 0, 10000)
+    if creating or "slug" in clean:
+        base = (clean.get("slug") or slugify(str(clean.get("name") or "restaurant")))[:200]
+        if not base:
+            base = "restaurant"
+        candidate = base
+        suffix = 1
+        while True:
+            query = db.query(Restaurant.id).filter(Restaurant.slug == candidate)
+            if item_id is not None:
+                query = query.filter(Restaurant.id != item_id)
+            if query.first() is None:
+                break
+            tail = f"-{suffix}"
+            candidate = base[: 200 - len(tail)] + tail
+            suffix += 1
+        clean["slug"] = candidate
+    return clean
+
+
+# ---------------------------------------------------------------------------
 # Generic CRUD for all other admin resources (declared last on purpose)
 # ---------------------------------------------------------------------------
 @router.get("/admin/{resource}")
@@ -1284,10 +1382,33 @@ def admin_list(
             Role.name == "DELIVERY_PARTNER"
         )
     for key, value in request.query_params.items():
-        if key in ("page", "limit"):
+        if key in ("page", "limit", "from", "to", "created_from", "created_to"):
             continue
         if hasattr(model, key):
             stmt = stmt.where(getattr(model, key) == value)
+    if resource == "orders" and hasattr(model, "created_at"):
+        for param in ("created_from", "from"):
+            raw = request.query_params.get(param)
+            if raw:
+                try:
+                    start = datetime.combine(date.fromisoformat(raw), datetime.min.time())
+                except ValueError:
+                    raise AppError("VALIDATION_ERROR", "Invalid start date.", 400)
+                stmt = stmt.where(model.created_at >= start)
+                break
+        for param in ("created_to", "to"):
+            raw = request.query_params.get(param)
+            if raw:
+                try:
+                    end = datetime.combine(date.fromisoformat(raw), datetime.max.time())
+                except ValueError:
+                    raise AppError("VALIDATION_ERROR", "Invalid end date.", 400)
+                stmt = stmt.where(model.created_at <= end)
+                break
+    if hasattr(model, "created_at"):
+        stmt = stmt.order_by(model.created_at.desc(), model.id.desc())
+    elif hasattr(model, "id"):
+        stmt = stmt.order_by(model.id.desc())
     scoped = _scoped_restaurant_ids(user)
     if scoped is not None:
         if resource == "restaurants":
@@ -1349,6 +1470,8 @@ def admin_create(
             raise AppError("VALIDATION_ERROR", "A config key is required.", 400)
         data["key"] = key
         data["value_json"] = json.dumps(value, ensure_ascii=False, default=str)
+    if resource == "restaurants":
+        data = _validate_restaurant_payload(db, data, creating=True)
     data = {key: value for key, value in data.items() if key in allowed and key != "id"}
     obj = model(**data)
     try:
@@ -1391,6 +1514,8 @@ def admin_patch(
             changes["username"] = str(changes["username"]).strip().lower()
         if changes.get("email"):
             changes["email"] = str(changes["email"]).strip().lower()
+    if resource == "restaurants":
+        changes = _validate_restaurant_payload(db, changes, item_id=row.id)
     for key, value in changes.items():
         setattr(row, key, value)
     _sync_generic_approval(db, resource, row, changes, user.id)
