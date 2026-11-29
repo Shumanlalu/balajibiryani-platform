@@ -13,11 +13,12 @@
       <h1 class="wordmark">Balaji Biryani</h1>
       <p class="wordmark-tag">Control Center · Fresh, fast, fully yours</p>
       <p>Sign in to manage orders, restaurants and operations.</p>
+      <p class="muted"><strong>{{ environment }}</strong> environment</p>
     </div>
-    {% if error %}<div class="notice error">{% if error == 'mfa_required' %}Please enter the 6-digit code from your authenticator app.{% elif error == 'check_credentials' %}Those credentials did not work. Double-check them and try again.{% else %}Our digital chef tripped over a cable. Please try again.{% endif %}</div>{% endif %}
+    {% if error %}<div class="notice error">{% if error == 'mfa_required' %}Please enter the 6-digit code from your authenticator app.{% elif error == 'variable_name' %}Enter the values, not the variable names. Username is the value of <code>BALAJI_OWNER_USERNAME</code>, normally <code>owner</code>.{% elif error == 'masked_value' %}That looks masked or encrypted. In Vercel, click the eye icon and copy the revealed plain value — not the dots or the <code>eyJ...</code> text.{% elif error == 'check_credentials' %}Those credentials did not work. Double-check them and try again.{% else %}Our digital chef tripped over a cable. Please try again.{% endif %}</div>{% endif %}
     <form method="post" action="/admin/login" class="stack">
-      <label>Username<input name="username" required autofocus autocomplete="username" placeholder="owner"></label>
-      <label>Password<input name="password" type="password" required autocomplete="current-password" placeholder="••••••••"></label>
+      <label>Username<input name="username" required autofocus autocomplete="username" placeholder="owner" value="owner"></label>
+      <label>Password<input name="password" type="password" required autocomplete="current-password" placeholder="••••••••"><small>Production: revealed <code>BALAJI_OWNER_PASSWORD</code> value. QA: demo password from the README.</small></label>
       <label>Authenticator code <small>(if MFA is enabled)</small><input name="mfa_code" inputmode="numeric" maxlength="6" placeholder="123456"></label>
       <button class="btn primary block" type="submit">Sign in securely</button>
     </form>

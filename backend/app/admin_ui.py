@@ -15,6 +15,8 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 
+from app.config import settings
+
 BASE_DIR = Path(__file__).resolve().parent
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 router = APIRouter(tags=["admin-ui"])
@@ -234,7 +236,8 @@ def _page(request: Request, name: str, context: dict[str, Any] | None = None, st
 
 @router.get("/admin/login", response_class=HTMLResponse, include_in_schema=False)
 async def login_page(request: Request, error: str | None = None):
-    return _page(request, "login", {"error": error, "me": None})
+    environment = "Production" if settings.is_prod else "QA / Development"
+    return _page(request, "login", {"error": error, "me": None, "environment": environment})
 
 
 @router.post("/admin/login", include_in_schema=False)
@@ -244,6 +247,15 @@ async def login_submit(
     password: str = Form(...),
     mfa_code: str | None = Form(None),
 ):
+    username = username.strip()
+    if (
+        username.upper() in {"BALAJI_OWNER_USERNAME", "BALAJI_OWNER_PASSWORD", "USERNAME"}
+        or password.strip().upper() in {"BALAJI_OWNER_PASSWORD", "BALAJI_OWNER_USERNAME", "PASSWORD"}
+    ):
+        return RedirectResponse("/admin/login?error=variable_name", status_code=303)
+    if "•" in password or password.lstrip().startswith("eyJ"):
+        return RedirectResponse("/admin/login?error=masked_value", status_code=303)
+
     body: dict[str, Any] = {"username": username, "password": password}
     if mfa_code:
         body["mfa_code"] = mfa_code
