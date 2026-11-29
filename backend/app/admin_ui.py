@@ -64,12 +64,14 @@ SECTIONS: dict[str, dict[str, Any]] = {
         "endpoint": f"{API}/admin/restaurants", "title": "Restaurants",
         "columns": ["id", "name", "slug", "city", "approval_status", "is_open", "busy_mode", "created_at"],
         "fields": [("name", "text"), ("description", "textarea"), ("phone", "text"), ("email", "email"), ("city", "text"), ("address_line", "text"), ("prep_time_min", "number"), ("capacity", "number"), ("approval_status", "select:PENDING,APPROVED,REJECTED"), ("is_open", "checkbox"), ("busy_mode", "checkbox")],
+        "verify": "restaurant",
         "deletable": False,
     },
     "partners": {
         "endpoint": f"{API}/admin/partners", "title": "Delivery Partners",
         "columns": ["id", "username", "full_name", "phone", "is_approved", "is_active", "created_at"],
         "fields": [("username", "text"), ("full_name", "text"), ("phone", "text"), ("email", "email"), ("is_approved", "checkbox"), ("is_active", "checkbox")],
+        "verify": "partner",
         "deletable": False,
     },
     "coupons": {
@@ -309,9 +311,13 @@ async def section_page(request: Request, section: str):
 
     if section in CONFIG_GROUPS:
         return _page(request, "config", {"me": me, "section": section, "title": nav_item[1], "groups": CONFIG_GROUPS[section]})
-    custom = {"orders", "roles", "audio", "analytics", "audit", "health", "backups", "dashboard"}
+    custom = {"orders", "roles", "audio", "analytics", "audit", "health", "backups", "dashboard", "verification"}
     if section in custom:
-        return _page(request, section, {"me": me})
+        context: dict[str, Any] = {"me": me}
+        if section == "verification":
+            context["can_restaurants"] = _can(me, "restaurants.manage")
+            context["can_partners"] = _can(me, "partners.manage")
+        return _page(request, section, context)
     cfg = SECTIONS.get(section)
     if not cfg:
         return _page(request, "generic", {"me": me, "section": section, "config": {"title": nav_item[1], "endpoint": f"{API}/admin/{section}", "columns": [], "fields": [], "deletable": False}})

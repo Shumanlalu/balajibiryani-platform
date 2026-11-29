@@ -22,6 +22,14 @@ function load() {
       empty: 'Nothing here yet. Add the first ' + PAGE_CONFIG.title.toLowerCase().replace(/s$/, '') + ' to get started.',
       actions: (row) => {
         const a = [];
+        if (PAGE_CONFIG.verify === 'restaurant' && ['PENDING','REJECTED'].includes(String(row.approval_status || 'PENDING'))) {
+          a.push({label:'Approve', cls:'btn tiny primary', fn:() => verifyRow(row, true)});
+          a.push({label:'Decline', cls:'btn tiny danger-ghost', fn:() => verifyRow(row, false)});
+        }
+        if (PAGE_CONFIG.verify === 'partner' && !row.is_approved) {
+          a.push({label:'Approve', cls:'btn tiny primary', fn:() => verifyRow(row, true)});
+          a.push({label:'Decline', cls:'btn tiny danger-ghost', fn:() => verifyRow(row, false)});
+        }
         if (PAGE_CONFIG.fields.length) a.push({label:'Edit', cls:'btn tiny ghost', fn:() => openForm(row)});
         if (PAGE_CONFIG.deletable) a.push({label:'Delete', cls:'btn tiny danger-ghost', fn:() => remove(row)});
         return a;
@@ -66,6 +74,24 @@ async function remove(row) {
   if (!confirm('Remove this record? This cannot be undone.')) return;
   try { await api(PAGE_CONFIG.endpoint + '/' + encodeURIComponent(row.id), {method:'DELETE'}); toast('Removed.'); load(); }
   catch (e) { friendlyError(e); }
+}
+function verifyRow(row, approve) {
+  if (approve) { sendVerify(row, true, 'Approved from admin panel'); return; }
+  openModal('Decline ' + (row.name || row.username || ('#' + row.id)),
+    '<label>Reason<textarea id="verifyNote" rows="3" placeholder="Short note for the review log"></textarea></label>');
+  window.__modalSaveHandler = async () => {
+    const note = document.getElementById('verifyNote').value.trim() || 'Declined from admin panel';
+    await sendVerify(row, false, note);
+  };
+}
+async function sendVerify(row, approve, note) {
+  const base = PAGE_CONFIG.verify === 'restaurant' ? '/api/v1/admin/restaurants/' : '/api/v1/admin/partners/';
+  try {
+    await api(base + encodeURIComponent(row.id) + '/verify', {method:'POST', body:{approve, note}});
+    closeModal();
+    toast(approve ? 'Approved successfully.' : 'Declined.');
+    load();
+  } catch (e) { friendlyError(e); }
 }
 load();
 </script>

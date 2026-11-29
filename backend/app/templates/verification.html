@@ -1,0 +1,139 @@
+{% extends "base.html" %}
+{% block title %}Verification Queue · Balaji Biryani Admin{% endblock %}
+{% block crumb %}Verification Queue{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Verification Queue</h1>
+    <p class="muted">Review new restaurants and delivery partners before they go live.</p>
+  </div>
+  <div class="head-actions"><button class="btn ghost" id="reloadBtn">↻ Refresh</button></div>
+</div>
+<div class="banner notice"><strong>Approval gate:</strong> restaurants stay hidden from customers and delivery partners cannot accept orders until you approve them here.</div>
+
+<section class="card">
+  <div class="card-head"><h2>Pending restaurants</h2><span class="muted" id="restaurantCount"></span></div>
+  <div id="restaurants" class="table-wrap"><div class="loading">Loading pending restaurants…</div></div>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2>Pending delivery partners</h2><span class="muted" id="partnerCount"></span></div>
+  <div id="partners" class="table-wrap"><div class="loading">Loading pending partners…</div></div>
+</section>
+
+<section class="card">
+  <div class="card-head"><h2>Pending documents</h2><span class="muted" id="documentCount"></span></div>
+  <div id="documents" class="table-wrap"><div class="loading">Loading documents…</div></div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+const CAN_RESTAURANTS = {{ can_restaurants|default(true)|tojson }};
+const CAN_PARTNERS = {{ can_partners|default(false)|tojson }};
+let pendingRestaurants = [];
+
+function loadRestaurants() {
+  if (!CAN_RESTAURANTS) {
+    document.getElementById('restaurants').innerHTML = '<div class="empty">You need restaurants.manage permission to review restaurants.</div>';
+    setText('restaurantCount', 'Locked');
+    return;
+  }
+  showLoading('restaurants', 'Loading pending restaurants…');
+  api('/api/v1/admin/restaurants?approval_status=PENDING&limit=100').then(r => {
+    pendingRestaurants = unwrap(r);
+    setText('restaurantCount', pendingRestaurants.length + ' pending');
+    renderTable('restaurants', pendingRestaurants, [
+      {key:'id', label:'ID'}, {key:'name', label:'Restaurant'}, {key:'owner_user_id', label:'Owner'},
+      {key:'city', label:'City'}, {key:'approval_status', label:'Status', badge:true}, {key:'created_at', label:'Applied'}
+    ], {
+      empty: 'No restaurants are waiting for approval.',
+      actions: row => [
+        {label:'Approve', cls:'btn tiny primary', fn:() => sendVerify('restaurant', row.id, true, 'Approved from verification queue')},
+        {label:'Decline', cls:'btn tiny danger-ghost', fn:() => askDecline(row.name || ('Restaurant #' + row.id), note => sendVerify('restaurant', row.id, false, note))}
+      ]
+    });
+  }).catch(friendlyError);
+}
+
+function loadPartners() {
+  if (!CAN_PARTNERS) {
+    document.getElementById('partners').innerHTML = '<div class="empty">You need partners.manage permission to review delivery partners.</div>';
+    setText('partnerCount', 'Locked');
+    return;
+  }
+  showLoading('partners', 'Loading pending partners…');
+  api('/api/v1/admin/partners?limit=100').then(r => {
+    const rows = unwrap(r).filter(x => !x.is_approved);
+    setText('partnerCount', rows.length + ' pending');
+    renderTable('partners', rows, [
+      {key:'id', label:'ID'}, {key:'username', label:'Username'}, {key:'full_name', label:'Name'},
+      {key:'phone', label:'Phone'}, {key:'is_approved', label:'Approved'}, {key:'created_at', label:'Applied'}
+    ], {
+      empty: 'No delivery partners are waiting for approval.',
+      actions: row => [
+        {label:'Approve', cls:'btn tiny primary', fn:() => sendVerify('partner', row.id, true, 'Approved from verification queue')},
+        {label:'Decline', cls:'btn tiny danger-ghost', fn:() => askDecline(row.username || ('Partner #' + row.id), note => sendVerify('partner', row.id, false, note))}
+      ]
+    });
+  }).catch(friendlyError);
+}
+
+function loadDocuments() {
+  showLoading('documents', 'Loading documents…');
+  api('/api/v1/admin/verifications?status=PENDING&limit=100').then(r => {
+    const rows = unwrap(r);
+    setText('documentCount', rows.length + ' pending');
+    renderTable('documents', rows, [
+      {key:'id', label:'ID'}, {key:'user_id', label:'User'}, {key:'entity_type', label:'Type', badge:true},
+      {key:'document_type', label:'Document'}, {key:'document_path', label:'File'}, {key:'submitted_at', label:'Submitted'}
+    ], {
+      empty: 'No pending documents submitted.',
+      actions: row => {
+        const target = targetForDocument(row);
+        if (!target) return [];
+        const name = target.kind === 'restaurant' ? ('Restaurant #' + target.id) : ('Partner #' + target.id);
+        return [
+          {label:'Approve', cls:'btn tiny primary', fn:() => sendVerify(target.kind, target.id, true, 'Approved from verification queue')},
+          {label:'Decline', cls:'btn tiny danger-ghost', fn:() => askDecline(name, note => sendVerify(target.kind, target.id, false, note))}
+        ];
+      }
+    });
+  }).catch(friendlyError);
+}
+
+function targetForDocument(row) {
+  if (row.entity_type === 'DELIVERY' && CAN_PARTNERS && row.user_id) return {kind:'partner', id:row.user_id};
+  if (row.entity_type === 'RESTAURANT' && CAN_RESTAURANTS && row.user_id) {
+    const restaurant = pendingRestaurants.find(x => x.owner_user_id === row.user_id);
+    if (restaurant) return {kind:'restaurant', id:restaurant.id};
+  }
+  return null;
+}
+
+function askDecline(label, onConfirm) {
+  openModal('Decline ' + label, '<label>Reason<textarea id="verifyNote" rows="3" placeholder="Short note for the review log"></textarea></label>');
+  window.__modalSaveHandler = async () => {
+    const note = document.getElementById('verifyNote').value.trim() || 'Declined from verification queue';
+    await onConfirm(note);
+  };
+}
+
+async function sendVerify(kind, id, approve, note) {
+  const url = '/api/v1/admin/' + (kind === 'restaurant' ? 'restaurants/' : 'partners/') + encodeURIComponent(id) + '/verify';
+  try {
+    await api(url, {method:'POST', body:{approve, note}});
+    closeModal();
+    toast(approve ? 'Approved successfully.' : 'Declined.');
+    load();
+  } catch (e) { friendlyError(e); }
+}
+
+function load() {
+  loadRestaurants();
+  loadPartners();
+  loadDocuments();
+}
+document.getElementById('reloadBtn')?.addEventListener('click', load);
+load();
+</script>
+{% endblock %}
