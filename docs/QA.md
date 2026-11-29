@@ -6,7 +6,8 @@
 |---|---|---|
 | Production | <https://balajibiryani-platform.vercel.app> | Clean production database; no demo accounts |
 | Production admin | <https://balajibiryani-platform.vercel.app/admin> | Owner from Vercel environment variables |
-| Isolated QA | <https://balajibiryani-platform-j9fkcci1y-shuman2.vercel.app> | Separate database and Blob store; demo seed enabled |
+| Isolated QA (admin) | <https://balajibiryani-qa.vercel.app> | Stable alias with the live Approve/Decline verification buttons; same QA database |
+| Isolated QA (apps) | <https://balajibiryani-platform-j9fkcci1y-shuman2.vercel.app> | Older preview URL still live for installed Android apps; same QA database |
 
 Demo credentials are confined to local development and the isolated QA environment. Production uses the owner account provisioned from Vercel environment variables.
 
@@ -35,13 +36,15 @@ Verified sequence: public config and restaurant list, owner/customer/restaurant 
 Run locally against production with owner credentials supplied from Vercel environment variables. A reusable development/QA script is also available:
 
 ```powershell
-.\.venv\Scripts\python.exe scripts\admin_check.py https://balajibiryani-platform-j9fkcci1y-shuman2.vercel.app
+.\.venv\Scripts\python.exe scripts\admin_check.py https://balajibiryani-qa.vercel.app
 ```
 
 Latest results:
 
 - Isolated QA: **6/6 checks passed** — login page, HttpOnly cookie login, dashboard, 28 navigation pages, static assets, and seven cookie-only API calls.
 - Production: login page, owner cookie login, dashboard, 28 navigation pages, static assets, and seven cookie-only API calls all **PASS** using the real owner credentials from Vercel.
+
+The **Verification Queue** page now renders Approve/Decline buttons for pending restaurants and delivery partners. The same inline actions also appear on the Restaurants and Delivery Partners pages. Both actions call the existing permission-checked verification endpoints; Decline asks for an optional review note.
 
 ## APK verification
 

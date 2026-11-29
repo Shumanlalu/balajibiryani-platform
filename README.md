@@ -84,7 +84,8 @@ A missing server URL produces a friendly in-app message instead of a connection 
 | Super Admin website | <https://balajibiryani-platform.vercel.app/admin> | Owner credentials are stored as Vercel environment variables, not in source |
 | Backend API | <https://balajibiryani-platform.vercel.app/api/v1> | Health: <https://balajibiryani-platform.vercel.app/health> |
 | API documentation | <https://balajibiryani-platform.vercel.app/docs> | Swagger UI |
-| Isolated QA environment | <https://balajibiryani-platform-j9fkcci1y-shuman2.vercel.app> | Separate database and Blob store; demo data only here |
+| Isolated QA environment | <https://balajibiryani-qa.vercel.app> | Stable QA alias with the verification approval buttons; shares the QA database with the older preview URL below |
+| Older QA app server URL | <https://balajibiryani-platform-j9fkcci1y-shuman2.vercel.app> | Still live for installed apps; same QA database and demo data |
 | Customer APK | [Download](https://github.com/Shumanlalu/balajibiryani-platform/releases/download/v1.0.0/balajibiryani-customer-release.apk) | Signed release build |
 | Restaurant APK | [Download](https://github.com/Shumanlalu/balajibiryani-platform/releases/download/v1.0.0/balajibiryani-restaurant-release.apk) | Signed release build |
 | Delivery APK | [Download](https://github.com/Shumanlalu/balajibiryani-platform/releases/download/v1.0.0/balajibiryani-delivery-release.apk) | Signed release build |
