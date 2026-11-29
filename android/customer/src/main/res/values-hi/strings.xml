@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">बालाजी बिरयानी ग्राहक</string>
+    <string name="nav_home">होम</string>
+    <string name="nav_orders">ऑर्डर</string>
+    <string name="nav_cart">कार्ट</string>
+    <string name="nav_support">सहायता</string>
+    <string name="nav_profile">प्रोफ़ाइल</string>
+    <string name="nav_notifications">सूचनाएँ</string>
+    <string name="hint_search">बालाजी बिरयानी या रेस्टोरेंट खोजें</string>
+</resources>

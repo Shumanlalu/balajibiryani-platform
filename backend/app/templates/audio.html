@@ -1,0 +1,76 @@
+{% extends "base.html" %}
+{% block title %}Audio Manager · Balaji Biryani Admin{% endblock %}
+{% block crumb %}Audio Manager{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Notification sounds</h1><p class="muted">Optional audio alerts. Core ordering works perfectly without them.</p></div><button class="btn primary" id="newAudio">+ Upload sound</button></div>
+<div class="notice">Browsers block autoplay until a user interacts with the page. Android apps respect silent mode and only play sounds while the app is active.</div>
+<section class="card"><div class="card-head"><h2>Configured events</h2></div><div id="list" class="table-wrap"><div class="loading">Loading audio…</div></div></section>
+{% endblock %}
+{% block scripts %}
+<script>
+const EVENTS = ['new_order','order_approved','payment_success','order_delivered','restaurant_order_received','delivery_assignment_received','other'];
+let audio = [];
+function load() {
+  showLoading('list','Loading audio…');
+  api('/api/v1/admin/audio?limit=100').then(r => {
+    audio = unwrap(r);
+    renderTable('list', audio, [
+      {key:'event_code',label:'Event'}, {key:'name',label:'Name'}, {key:'size_bytes',label:'Size'},
+      {key:'is_enabled',label:'Enabled',badge:true}, {key:'volume',label:'Volume'}
+    ], {empty:'No sounds uploaded yet. Upload one to get started.', actions: row => [
+      {label:'Preview', cls:'btn tiny ghost', fn:() => preview(row)},
+      {label:'Edit', cls:'btn tiny ghost', fn:() => edit(row)},
+      {label:'Remove', cls:'btn tiny danger-ghost', fn:() => remove(row)}
+    ]});
+  }).catch(friendlyError);
+}
+function preview(row) {
+  const url = '/api/v1/audio/' + encodeURIComponent(row.event_code) + '?t=' + Date.now();
+  const a = new Audio(url); a.volume = Math.min(1, (row.volume ?? 80) / 100);
+  a.play().then(() => toast('Playing ' + row.name)).catch(() => toast('Browser blocked audio playback. Click the page and try again.'));
+}
+function edit(row) {
+  openModal('Edit sound', `<label>Name<input id="aname" value="${esc(row.name || '')}"></label>
+    <label>Event<select id="aevent">${EVENTS.map(e => `<option ${e===row.event_code?'selected':''}>${e}</option>`).join('')}</select></label>
+    <label>Volume (%)<input id="avol" type="number" min="0" max="100" value="${row.volume ?? 80}"></label>
+    <label class="check"><input id="aenabled" type="checkbox" ${row.is_enabled?'checked':''}> Enabled</label>
+    <label>Replace file <small>(optional)</small><input id="afile" type="file" accept="audio/mpeg,audio/ogg,audio/wav,audio/mp4"></label>
+    <p class="muted">Supported: MP3, OGG, WAV, M4A · max 5 MB.</p>`);
+  window.__modalSaveHandler = async () => {
+    const fd = new FormData();
+    fd.append('name', document.getElementById('aname').value);
+    fd.append('event_code', document.getElementById('aevent').value);
+    fd.append('volume', document.getElementById('avol').value);
+    fd.append('is_enabled', document.getElementById('aenabled').checked ? 'true' : 'false');
+    const f = document.getElementById('afile').files[0]; if (f) fd.append('file', f);
+    try { await api('/api/v1/admin/audio/' + encodeURIComponent(row.id), {method:'PATCH', body:fd, raw:true}); closeModal(); toast('Sound updated.'); load(); }
+    catch(e) { friendlyError(e); }
+  };
+}
+function remove(row) {
+  if (!confirm('Remove this sound?')) return;
+  api('/api/v1/admin/audio/' + encodeURIComponent(row.id), {method:'DELETE'}).then(() => {toast('Removed.'); load();}).catch(friendlyError);
+}
+document.getElementById('newAudio').addEventListener('click', () => {
+  openModal('Upload sound', `<label>Name<input id="aname" placeholder="New order chime"></label>
+    <label>Event<select id="aevent">${EVENTS.map(e => `<option>${e}</option>`).join('')}</select></label>
+    <label>Volume (%)<input id="avol" type="number" min="0" max="100" value="80"></label>
+    <label class="check"><input id="aenabled" type="checkbox" checked> Enabled</label>
+    <label>Audio file<input id="afile" type="file" accept="audio/mpeg,audio/ogg,audio/wav,audio/mp4" required></label>
+    <p class="muted">Supported: MP3, OGG, WAV, M4A · max 5 MB.</p>`);
+  window.__modalSaveHandler = async () => {
+    const fd = new FormData();
+    fd.append('name', document.getElementById('aname').value || 'Notification sound');
+    fd.append('event_code', document.getElementById('aevent').value);
+    fd.append('volume', document.getElementById('avol').value);
+    fd.append('is_enabled', document.getElementById('aenabled').checked ? 'true' : 'false');
+    const f = document.getElementById('afile').files[0];
+    if (!f) { toast('Choose an audio file.'); return; }
+    fd.append('file', f);
+    try { await api('/api/v1/admin/audio', {method:'POST', body:fd, raw:true}); closeModal(); toast('Sound uploaded.'); load(); }
+    catch(e) { friendlyError(e); }
+  };
+});
+load();
+</script>
+{% endblock %}

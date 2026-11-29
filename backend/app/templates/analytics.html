@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Analytics · Balaji Biryani Admin{% endblock %}
+{% block crumb %}Analytics{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Operational analytics</h1><p class="muted">Business metrics without exposing private customer conversations.</p></div><button class="btn ghost" id="reloadBtn">↻ Refresh</button></div>
+<div class="stats" id="stats"><div class="stat card"><small>Orders</small><strong id="mOrders">—</strong></div><div class="stat card"><small>Revenue</small><strong id="mRevenue">—</strong></div><div class="stat card"><small>Delivered</small><strong id="mDelivered">—</strong></div><div class="stat card"><small>Avg. order value</small><strong id="mAov">—</strong></div></div>
+<div class="grid two">
+  <section class="card"><div class="card-head"><h2>Orders by status</h2></div><div id="byStatus" class="bars"></div></section>
+  <section class="card"><div class="card-head"><h2>Top restaurants</h2></div><div id="topRestaurants" class="bars"></div></section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+async function load() {
+  try {
+    const r = await api('/api/v1/admin/analytics');
+    const d = r.data || {};
+    const counts = d.by_status || d.status_counts || {};
+    const total = Object.values(counts).reduce((a,b)=>a+Number(b||0),0);
+    setText('mOrders', d.total_orders ?? total ?? '—');
+    setText('mRevenue', money(d.revenue_cents ?? d.total_revenue_cents));
+    setText('mDelivered', d.delivered ?? counts.DELIVERED ?? '—');
+    setText('mAov', money(d.average_order_cents));
+    document.getElementById('byStatus').innerHTML = Object.entries(counts).map(([k,v]) => barRow(k, v, total || 1)).join('') || '<p class="muted">No data yet.</p>';
+    const tops = d.top_restaurants || [];
+    const max = Math.max(1, ...tops.map(x => Number(x.orders || x.count || x.total || 0)));
+    document.getElementById('topRestaurants').innerHTML = tops.map(x => barRow(x.name || ('Restaurant #' + x.restaurant_id), x.orders || x.count || x.total || 0, max)).join('') || '<p class="muted">No restaurant data yet.</p>';
+  } catch(e) { friendlyError(e); }
+}
+function barRow(label, value, max) {
+  const pct = Math.max(2, Math.round(100 * Number(value) / Number(max || 1)));
+  return `<div class="bar-row"><span>${esc(label)}</span><div class="bar"><i style="width:${pct}%"></i></div><strong>${esc(value)}</strong></div>`;
+}
+document.getElementById('reloadBtn').addEventListener('click', load);
+load();
+</script>
+{% endblock %}

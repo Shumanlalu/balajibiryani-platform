@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{% block title %}Balaji Biryani Admin{% endblock %}</title>
+  <link rel="stylesheet" href="/admin-static/admin.css?v=2">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <span class="brand-mark">✦</span>
+      <div class="brand-copy">
+        <strong class="wordmark">Balaji Biryani</strong>
+        <small>Control Center</small>
+      </div>
+    </div>
+    <div class="nav-search"><input id="navFilter" type="search" placeholder="Find a section..." aria-label="Find a section"></div>
+    <nav id="navList">
+      {% for key, title, desc, perm, icon in nav %}
+      {% if key == 'dashboard' %}
+      <a class="nav-item {% if active == key %}active{% endif %}" data-nav="{{ key }}" href="/admin" title="{{ desc }}"><span class="ico">{{ icon }}</span><span>{{ title }}</span></a>
+      {% else %}
+      <a class="nav-item {% if active == key %}active{% endif %}" data-nav="{{ key }}" href="/admin/{{ key }}" title="{{ desc }}"><span class="ico">{{ icon }}</span><span>{{ title }}</span></a>
+      {% endif %}
+      {% endfor %}
+    </nav>
+    <div class="sidebar-foot">Saffron-spiced operations · Self-hosted</div>
+  </aside>
+
+  <div class="main">
+    <header class="topbar">
+      <button class="icon-btn menu-btn" id="menuBtn" aria-label="Toggle menu">☰</button>
+      <div class="crumb">Admin <span>/</span> {% block crumb %}{{ active|capitalize }}{% endblock %}</div>
+      <div class="top-actions">
+        <span class="pill" id="clock"></span>
+        <a class="icon-btn" href="/admin/health" title="System health">⌁</a>
+        <div class="user-chip"><span class="avatar">{{ (me.username or 'A')[:1]|upper }}</span><span class="user-meta"><strong>{{ me.username or 'Admin' }}</strong><small>{{ (me.roles[0] if me.roles else 'admin') }}</small></span></div>
+        <a class="btn ghost small" href="/admin/logout">Log out</a>
+      </div>
+    </header>
+    <main class="content">{% block content %}{% endblock %}</main>
+  </div>
+</div>
+
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+<div id="modal" class="modal-backdrop" hidden><div class="modal" role="dialog" aria-modal="true"><div class="modal-head"><h3 id="modalTitle">Edit</h3><button class="icon-btn" id="modalClose" aria-label="Close">×</button></div><div id="modalBody"></div><div class="modal-foot"><button class="btn ghost" id="modalCancel">Cancel</button><button class="btn primary" id="modalSave">Save</button></div></div></div>
+<script src="/admin-static/admin.js?v=3"></script>
+{% block scripts %}{% endblock %}
+</body>
+</html>

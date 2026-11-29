@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">बालाजी बिरयानी डिलीवरी</string>
+    <string name="nav_dashboard">डैशबोर्ड</string>
+    <string name="nav_orders">डिलीवरी</string>
+    <string name="nav_support">सहायता</string>
+    <string name="nav_safety">सुरक्षा</string>
+</resources>

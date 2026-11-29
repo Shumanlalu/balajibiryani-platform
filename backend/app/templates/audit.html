@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Audit Logs · Balaji Biryani Admin{% endblock %}
+{% block crumb %}Audit Logs{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Audit logs</h1><p class="muted">Who did what, and when. Private message access is always recorded with a reason.</p></div><div class="head-actions"><input id="filter" placeholder="Filter by action or actor"><button class="btn ghost" id="reloadBtn">↻ Refresh</button></div></div>
+<section class="card"><div id="list" class="table-wrap"><div class="loading">Loading audit trail…</div></div></section>
+{% endblock %}
+{% block scripts %}
+<script>
+async function load() {
+  showLoading('list','Loading audit trail…');
+  try {
+    const r = await api('/api/v1/admin/audit?limit=200');
+    let rows = unwrap(r);
+    const q = document.getElementById('filter').value.trim().toLowerCase();
+    if (q) rows = rows.filter(x => JSON.stringify(x).toLowerCase().includes(q));
+    renderTable('list', rows, [
+      {key:'created_at',label:'When'}, {key:'actor_username',label:'Actor'},
+      {key:'action',label:'Action'}, {key:'entity',label:'Area'},
+      {key:'entity_id',label:'Record'}, {key:'ip',label:'IP'}
+    ], {empty:'No audit entries yet.'});
+  } catch(e) { friendlyError(e); }
+}
+document.getElementById('filter').addEventListener('input', load);
+document.getElementById('reloadBtn').addEventListener('click', load);
+load();
+</script>
+{% endblock %}

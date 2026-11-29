@@ -1,0 +1,6 @@
+{% extends "base.html" %}
+{% block title %}Access restricted · Balaji Biryani Admin{% endblock %}
+{% block crumb %}Restricted{% endblock %}
+{% block content %}
+<div class="card center-empty"><div class="empty-ico">🔒</div><h1>That door is locked</h1><p class="muted">Your account does not have permission for <strong>{{ section }}</strong>. Ask the Owner to grant the required permission if your role needs it.</p><p class="muted">This restriction is enforced by the server, not just hidden in the menu.</p><a class="btn primary" href="/admin">Back to dashboard</a></div>
+{% endblock %}

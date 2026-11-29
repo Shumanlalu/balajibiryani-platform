@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bb_orange">#FFE8551F</color>
+    <color name="bb_orange_dark">#FFC63F14</color>
+    <color name="bb_cream">#FFFFF6E9</color>
+    <color name="bb_card">#FFFFFFFF</color>
+    <color name="bb_ink">#FF2B2118</color>
+    <color name="bb_muted">#FF7B6B5D</color>
+    <color name="bb_line">#FFEADBC8</color>
+    <color name="bb_green">#FF2E7D52</color>
+    <color name="bb_red">#FFB3261E</color>
+</resources>

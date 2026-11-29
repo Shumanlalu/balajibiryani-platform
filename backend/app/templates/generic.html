@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% block title %}{{ config.title }} · Balaji Biryani Admin{% endblock %}
+{% block crumb %}{{ config.title }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ config.title }}</h1><p class="muted">Manage {{ config.title|lower }} records. Changes are checked by the server before they apply.</p></div><div class="head-actions"><button class="btn ghost" id="reloadBtn">↻ Refresh</button>{% if config.fields %}<button class="btn primary" id="newBtn">+ Add new</button>{% endif %}</div></div>
+<section class="card">
+  <div class="card-head"><h2 id="listTitle">All {{ config.title|lower }}</h2><span class="muted" id="countLabel"></span></div>
+  <div id="list" class="table-wrap"><div class="loading">Loading {{ config.title|lower }}…</div></div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+const PAGE_CONFIG = {{ config|tojson }};
+let records = [];
+function load() {
+  showLoading('list', 'Loading records…');
+  api(PAGE_CONFIG.endpoint + '?limit=100').then(r => {
+    records = unwrap(r);
+    setText('countLabel', records.length + ' record' + (records.length === 1 ? '' : 's'));
+    const cols = PAGE_CONFIG.columns.length ? PAGE_CONFIG.columns.map(k => ({key:k, label:human(k)})) : [{key:'id',label:'ID'}];
+    renderTable('list', records, cols, {
+      empty: 'Nothing here yet. Add the first ' + PAGE_CONFIG.title.toLowerCase().replace(/s$/, '') + ' to get started.',
+      actions: (row) => {
+        const a = [];
+        if (PAGE_CONFIG.fields.length) a.push({label:'Edit', cls:'btn tiny ghost', fn:() => openForm(row)});
+        if (PAGE_CONFIG.deletable) a.push({label:'Delete', cls:'btn tiny danger-ghost', fn:() => remove(row)});
+        return a;
+      }
+    });
+  }).catch(friendlyError);
+}
+function fieldHtml([key, spec], value) {
+  const v = value === undefined || value === null ? '' : value;
+  const name = esc(key), id = 'f_' + name;
+  if (spec === 'checkbox') return `<label class="check"><input type="checkbox" id="${id}" name="${name}" ${v ? 'checked' : ''}> ${human(key)}</label>`;
+  if (spec === 'textarea') return `<label>${human(key)}<textarea id="${id}" name="${name}" rows="3">${esc(String(v))}</textarea></label>`;
+  if (spec.startsWith('select:')) {
+    const options = spec.slice(7).split(',');
+    return `<label>${human(key)}<select id="${id}" name="${name}">${options.map(o => `<option value="${o}" ${String(v)===o?'selected':''}>${o}</option>`).join('')}</select></label>`;
+  }
+  const type = ['number','email','password','date'].includes(spec) ? spec : 'text';
+  return `<label>${human(key)}<input type="${type}" id="${id}" name="${name}" value="${esc(String(v))}"></label>`;
+}
+function openForm(row) {
+  const isNew = !row;
+  openModal(isNew ? 'Add ' + PAGE_CONFIG.title.replace(/s$/, '') : 'Edit #' + (row.id || row.public_id || ''),
+    '<div class="form-grid">' + PAGE_CONFIG.fields.map(f => fieldHtml(f, row ? row[f[0]] : undefined)).join('') + '</div>');
+  window.__editing = row || null;
+}
+document.getElementById('newBtn')?.addEventListener('click', () => openForm(null));
+document.getElementById('reloadBtn').addEventListener('click', load);
+window.__modalSaveHandler = async () => {
+  const body = {};
+  document.querySelectorAll('#modalBody [name]').forEach(el => {
+    body[el.name] = el.type === 'checkbox' ? el.checked : (el.type === 'number' ? Number(el.value) : el.value);
+  });
+  const row = window.__editing;
+  const method = row ? 'PATCH' : 'POST';
+  const url = PAGE_CONFIG.endpoint + (row ? '/' + encodeURIComponent(row.id) : '');
+  try {
+    await api(url, {method, body});
+    closeModal(); toast(row ? 'Saved successfully.' : 'Created successfully.'); load();
+  } catch (e) { friendlyError(e); }
+};
+async function remove(row) {
+  if (!confirm('Remove this record? This cannot be undone.')) return;
+  try { await api(PAGE_CONFIG.endpoint + '/' + encodeURIComponent(row.id), {method:'DELETE'}); toast('Removed.'); load(); }
+  catch (e) { friendlyError(e); }
+}
+load();
+</script>
+{% endblock %}

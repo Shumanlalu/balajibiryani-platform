@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}Backups · Balaji Biryani Admin{% endblock %}
+{% block crumb %}Backups{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Backups</h1><p class="muted">Create a consistent SQLite snapshot and verify restore procedures before you need them.</p></div><button class="btn primary" id="createBtn">+ Create backup</button></div>
+<div class="notice">Backups contain personal data. Store them outside the public web root and restrict filesystem access.</div>
+<section class="card"><div id="list" class="table-wrap"><div class="loading">Loading backups…</div></div></section>
+{% endblock %}
+{% block scripts %}
+<script>
+function load() {
+  showLoading('list','Loading backups…');
+  api('/api/v1/admin/backups?limit=100').then(r => {
+    renderTable('list', unwrap(r), [
+      {key:'id',label:'ID'}, {key:'created_at',label:'Created'}, {key:'size_bytes',label:'Size'},
+      {key:'created_by',label:'By'}, {key:'status',label:'Status',badge:true}
+    ], {empty:'No backups yet. Create the first one now.', actions: row => [
+      {label:'Restore', cls:'btn tiny danger-ghost', fn:() => restore(row)}
+    ]});
+  }).catch(friendlyError);
+}
+document.getElementById('createBtn').addEventListener('click', async () => {
+  try { await api('/api/v1/admin/backups', {method:'POST', body:{}}); toast('Backup created.'); load(); }
+  catch(e) { friendlyError(e); }
+});
+function restore(row) {
+  if (!confirm('Restore this backup? Current data will be replaced. Continue only if you have a fresh backup.')) return;
+  api('/api/v1/admin/backups/' + encodeURIComponent(row.id) + '/restore', {method:'POST', body:{}})
+    .then(() => { toast('Restore finished. Please sign in again.'); setTimeout(() => location.href='/admin/logout', 1500); })
+    .catch(friendlyError);
+}
+load();
+</script>
+{% endblock %}

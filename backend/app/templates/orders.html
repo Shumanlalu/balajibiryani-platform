@@ -1,0 +1,98 @@
+{% extends "base.html" %}
+{% block title %}Orders · Balaji Biryani Admin{% endblock %}
+{% block crumb %}Orders{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Order control room</h1><p class="muted">Every order starts here. Approval is required before the restaurant sees it.</p></div><div class="head-actions"><label class="inline">Status <select id="statusFilter"><option value="">All</option><option>PENDING_APPROVAL</option><option>APPROVED</option><option>PREPARING</option><option>READY_FOR_PICKUP</option><option>ASSIGNED</option><option>PICKED_UP</option><option>DELIVERED</option><option>REJECTED</option><option>CANCELLED</option><option>FAILED_DELIVERY</option></select></label><button class="btn ghost" id="reloadBtn">↻ Refresh</button></div></div>
+<div class="banner notice"><strong>Central approval workflow:</strong> customer → admin approval → restaurant → delivery. Invalid status jumps are blocked by the server.</div>
+<section class="card"><div class="card-head"><h2 id="listTitle">Orders</h2><span class="muted" id="countLabel"></span></div><div id="list" class="table-wrap"><div class="loading">Loading orders…</div></div></section>
+{% endblock %}
+{% block scripts %}
+<script>
+let orders = [], partners = [];
+const cols = [
+  {key:'public_id',label:'Order ID'}, {key:'status',label:'Status',badge:true},
+  {key:'payment_status',label:'Payment',badge:true}, {key:'restaurant_id',label:'Restaurant'},
+  {key:'total_cents',label:'Total',money:true}, {key:'created_at',label:'Placed'}
+];
+function load() {
+  showLoading('list', 'Loading orders…');
+  const status = document.getElementById('statusFilter').value;
+  Promise.all([
+    api('/api/v1/admin/orders?limit=100' + (status ? '&status=' + encodeURIComponent(status) : '')),
+    api('/api/v1/admin/partners?limit=100').catch(() => null)
+  ]).then(([r, p]) => {
+    orders = unwrap(r); partners = p ? unwrap(p) : [];
+    setText('countLabel', orders.length + ' order(s)');
+    renderTable('list', orders, cols, {
+      empty:'No orders in this view. Nice and quiet.',
+      actions: row => {
+        const a = [{label:'Details', cls:'btn tiny ghost', fn:() => detail(row)}];
+        if (row.status === 'PENDING_APPROVAL') {
+          a.push({label:'Approve', cls:'btn tiny primary', fn:() => act(row,'approve',{})});
+          a.push({label:'Reject', cls:'btn tiny danger-ghost', fn:() => reject(row)});
+        }
+        if (['READY_FOR_PICKUP','FAILED_DELIVERY'].includes(row.status)) {
+          a.push({label:'Assign', cls:'btn tiny primary', fn:() => assign(row)});
+        }
+        if (['ASSIGNED','PICKED_UP'].includes(row.status)) a.push({label:'Reassign', cls:'btn tiny ghost', fn:() => assign(row, true)});
+        a.push({label:'Refund', cls:'btn tiny ghost', fn:() => refund(row)});
+        return a;
+      }
+    });
+  }).catch(friendlyError);
+}
+async function act(row, action, body) {
+  try {
+    await api('/api/v1/admin/orders/' + encodeURIComponent(row.id) + '/' + action, {method:'POST', body});
+    toast('Order ' + action + 'd.');
+    load();
+    return true;
+  } catch (e) { friendlyError(e); return false; }
+}
+function reject(row) {
+  openModal('Reject order ' + row.public_id, '<label>Reason<textarea id="reason" rows="3" placeholder="Tell the customer what went wrong"></textarea></label>');
+  window.__modalSaveHandler = async () => {
+    const reason = document.getElementById('reason').value.trim();
+    if (!reason) { toast('Please give a short reason.'); return; }
+    if (await act(row, 'reject', {reason})) closeModal();
+  };
+}
+function assign(row, reassign) {
+  const opts = partners.map(p => `<option value="${p.id || p.user_id}">${esc(p.username || p.full_name || ('Partner #' + (p.id || p.user_id)))}</option>`).join('');
+  openModal((reassign ? 'Reassign' : 'Assign') + ' ' + row.public_id,
+    '<label>Delivery partner<select id="partner"><option value="">Choose a partner…</option>' + opts + '</select></label>' +
+    (reassign ? '<label>Reason<textarea id="reason" rows="2"></textarea></label>' : ''));
+  window.__modalSaveHandler = async () => {
+    const partner_id = Number(document.getElementById('partner').value);
+    if (!partner_id) { toast('Choose a partner first.'); return; }
+    const body = {partner_id};
+    if (reassign) body.reason = document.getElementById('reason').value;
+    if (await act(row, reassign ? 'reassign' : 'assign', body)) closeModal();
+  };
+}
+function refund(row) {
+  const amount = Math.round((row.total_cents || 0) / 100);
+  openModal('Refund ' + row.public_id, `<label>Amount (₹)<input id="amount" type="number" min="1" value="${amount}"></label><label>Reason<textarea id="reason" rows="3"></textarea></label><p class="muted">Refunds follow the configured policy and payment provider capability. Manual gateways require manual settlement.</p>`);
+  window.__modalSaveHandler = async () => {
+    const amount_cents = Number(document.getElementById('amount').value) * 100;
+    const reason = document.getElementById('reason').value.trim();
+    if (!amount_cents || !reason) { toast('Amount and reason are required.'); return; }
+    if (await act(row, 'refund', {amount_cents, reason})) closeModal();
+  };
+}
+async function detail(row) {
+  try {
+    const r = await api('/api/v1/admin/orders/' + encodeURIComponent(row.id));
+    const o = r.data || row;
+    const items = (o.items || o.order_items || []).map(i => `<li>${esc(i.name_snapshot || i.name || 'Item')} × ${i.quantity} — ${money(i.unit_price_cents)}</li>`).join('') || '<li class="muted">No item details returned.</li>';
+    openModal('Order ' + (o.public_id || o.id), `<div class="detail-grid">
+      <div><small>Status</small><strong>${esc(o.status)}</strong></div><div><small>Payment</small><strong>${esc(o.payment_status)}</strong></div>
+      <div><small>Total</small><strong>${money(o.total_cents)}</strong></div><div><small>Method</small><strong>${esc(o.payment_method)}</strong></div>
+      </div><h4>Items</h4><ul>${items}</ul><h4>History</h4><div class="timeline">${(o.events || []).map(e => `<div><span>${esc(e.to_status)}</span><small>${esc(e.created_at)}</small></div>`).join('') || '<small class="muted">No events returned.</small>'}</div>`);
+  } catch (e) { friendlyError(e); }
+}
+document.getElementById('statusFilter').addEventListener('change', load);
+document.getElementById('reloadBtn').addEventListener('click', load);
+load();
+</script>
+{% endblock %}

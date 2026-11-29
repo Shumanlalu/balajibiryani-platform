@@ -1,0 +1,15 @@
+.venv/
+artifacts/
+android/
+.gradle/
+**/__pycache__/
+**/*.pyc
+backend/data/*.db
+backend/data/*.db-journal
+backend/data/*.db-wal
+backend/data/*.db-shm
+backend/uploads/
+docs/
+scripts/
+deploy/.env
+*.log

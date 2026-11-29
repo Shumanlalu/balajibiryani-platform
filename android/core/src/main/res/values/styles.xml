@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="BalajiBiryaniTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/bb_cream</item>
+        <item name="android:colorAccent">@color/bb_orange</item>
+        <item name="android:textColorPrimary">@color/bb_ink</item>
+        <item name="android:textColorSecondary">@color/bb_muted</item>
+        <item name="android:fontFamily">sans</item>
+    </style>
+</resources>

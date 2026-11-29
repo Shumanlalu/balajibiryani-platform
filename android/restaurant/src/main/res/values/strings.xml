@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Balaji Biryani Restaurant</string>
+    <string name="api_base_url"></string>
+    <string name="nav_dashboard">Dashboard</string>
+    <string name="nav_menu">Menu</string>
+    <string name="nav_orders">Orders</string>
+    <string name="nav_support">Support</string>
+    <string name="nav_reports">Reports</string>
+</resources>

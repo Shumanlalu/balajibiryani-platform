@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block title %}System Health · Balaji Biryani Admin{% endblock %}
+{% block crumb %}System Health{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>System health</h1><p class="muted">A quick look at the platform. No external monitoring service required.</p></div><button class="btn ghost" id="reloadBtn">↻ Refresh</button></div>
+<div class="stats" id="healthCards"><div class="loading">Checking services…</div></div>
+<div class="grid two">
+  <section class="card"><div class="card-head"><h2>Configuration</h2></div><div id="configInfo" class="kv"></div></section>
+  <section class="card"><div class="card-head"><h2>Privacy &amp; security notes</h2></div><div class="kv"><div><span>Chat access</span><strong>Explicit permission + reason + audit</strong></div><div><span>Location tracking</span><strong>Only while delivery is active</strong></div><div><span>Password storage</span><strong>bcrypt hashes, never plain text</strong></div><div><span>Production transport</span><strong>HTTPS via reverse proxy required</strong></div></div></section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+async function load() {
+  try {
+    const r = await api('/api/v1/admin/health');
+    const d = r.data || {};
+    const items = Object.entries(d).filter(([k,v]) => typeof v !== 'object');
+    document.getElementById('healthCards').innerHTML = items.map(([k,v]) => `<div class="stat card"><small>${human(k)}</small><strong class="${String(v)==='ok'||v===true?'good':'warn'}">${esc(String(v))}</strong></div>`).join('') || '<div class="stat card"><strong>All systems reporting</strong></div>';
+    document.getElementById('configInfo').innerHTML = Object.entries(d.config || {}).map(([k,v]) => `<div><span>${esc(k)}</span><strong>${esc(String(v))}</strong></div>`).join('') || '<p class="muted">No config summary returned.</p>';
+  } catch(e) { friendlyError(e); }
+}
+document.getElementById('reloadBtn').addEventListener('click', load);
+load();
+</script>
+{% endblock %}

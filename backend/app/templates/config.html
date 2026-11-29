@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}{{ title }} · Balaji Biryani Admin{% endblock %}
+{% block crumb %}{{ title }}{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>{{ title }}</h1><p class="muted">Changes apply to new orders only. Historical orders keep their original policy snapshot.</p></div><button class="btn primary" id="saveConfig">Save changes</button></div>
+<section class="card"><div class="card-head"><h2>Configuration</h2><span class="muted" id="status"></span></div>
+<div class="config-grid">
+{% for g in groups %}
+  <div class="config-row" data-key="{{ g.key }}">
+    <div class="config-label"><strong>{{ g.label }}</strong><small>{{ g.key }}</small><p class="muted">{{ g.help }}</p></div>
+    <div class="config-input">
+      {% if g.type == 'textarea' %}<textarea rows="3" data-input="{{ g.key }}"></textarea>
+      {% elif g.type == 'checkbox' %}<label class="switch"><input type="checkbox" data-input="{{ g.key }}"><span class="slider"></span></label>
+      {% else %}<input type="{{ 'number' if g.type == 'number' else ('email' if g.type == 'email' else 'text') }}" data-input="{{ g.key }}">{% endif %}
+    </div>
+  </div>
+{% endfor %}
+</div>
+</section>
+{% endblock %}
+{% block scripts %}
+<script>
+const GROUPS = {{ groups|tojson }};
+function parse(v, type) {
+  if (type === 'checkbox') return !!v;
+  if (type === 'number') return Number(v || 0);
+  if (v === undefined || v === null) return '';
+  if (typeof v === 'string') {
+    const t = v.trim();
+    if (t.startsWith('[') || t.startsWith('{')) { try { return JSON.parse(t); } catch(e) { return v; } }
+  }
+  return v;
+}
+async function load() {
+  try {
+    const r = await api('/api/v1/admin/configs?limit=200');
+    const all = unwrap(r);
+    const map = {};
+    if (Array.isArray(all)) {
+      all.forEach(c => { if (c && c.key) map[c.key] = 'value' in c ? c.value : c.value_json; });
+    } else if (all && typeof all === 'object') {
+      const raw = (r.data && typeof r.data === 'object') ? r.data : all;
+      Object.entries(raw).forEach(([k, v]) => { map[k] = (v && typeof v === 'object' && 'value' in v) ? v.value : v; });
+    }
+    GROUPS.forEach(g => {
+      const el = document.querySelector('[data-input="' + g.key + '"]');
+      if (!el) return;
+      const val = g.key in map ? map[g.key] : '';
+      if (g.type === 'checkbox') el.checked = val === true || val === 'true' || val === 1;
+      else el.value = typeof val === 'object' ? JSON.stringify(val) : (val ?? '');
+    });
+    setText('status', 'Loaded. Edit and save below.');
+  } catch(e) { friendlyError(e); }
+}
+document.getElementById('saveConfig').addEventListener('click', async () => {
+  const changed = [];
+  for (const g of GROUPS) {
+    const el = document.querySelector('[data-input="' + g.key + '"]');
+    const value = g.type === 'checkbox' ? el.checked : parse(el.value, g.type);
+    changed.push(api('/api/v1/admin/configs/' + encodeURIComponent(g.key), {method:'PATCH', body:{value}}).catch(e => { throw new Error(g.key + ': ' + e.message); }));
+  }
+  try { await Promise.all(changed); toast('Configuration saved.'); setText('status','All changes saved.'); }
+  catch(e) { friendlyError(e); }
+});
+load();
+</script>
+{% endblock %}

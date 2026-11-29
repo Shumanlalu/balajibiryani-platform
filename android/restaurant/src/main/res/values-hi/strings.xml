@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">बालाजी बिरयानी रेस्टोरेंट</string>
+    <string name="nav_dashboard">डैशबोर्ड</string>
+    <string name="nav_menu">मेन्यू</string>
+    <string name="nav_orders">ऑर्डर</string>
+    <string name="nav_support">सहायता</string>
+    <string name="nav_reports">रिपोर्ट</string>
+</resources>

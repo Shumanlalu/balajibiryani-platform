@@ -1,0 +1,127 @@
+# Balaji Biryani — self-hosted food delivery platform
+
+A complete, self-hostable food delivery system with **three native Android apps** and a **web admin panel**, backed by one FastAPI + SQLite server. No paid APIs, no mandatory subscriptions, no Google Play account required for development builds.
+
+## What is included
+
+| Component | Technology | Status |
+|---|---|---|
+| Customer Android app | Native Java 17, Android SDK | Implemented |
+| Restaurant Android app | Native Java 17, Android SDK | Implemented |
+| Delivery partner Android app | Native Java 17, Android SDK | Implemented |
+| Web admin panel | Server-rendered Jinja2 + vanilla JS | Implemented |
+| Unified backend | Python 3.11 · FastAPI · SQLAlchemy · SQLite | Implemented |
+| Database migrations & seed | Alembic-compatible models + idempotent seed | Implemented |
+| Automated tests | pytest | Implemented |
+| Signed APK builds | Gradle 8.9 + AGP 8.7.3 | Implemented |
+
+## Quick start (Windows, development only)
+
+The steps below are for **local development and testing only**. They must not be used as the production deployment. For 24/7 availability, follow `docs/DEPLOYMENT.md` and deploy the Docker stack to a remote VPS/cloud server with a domain and HTTPS.
+
+Open **PowerShell** in this folder and run:
+
+```powershell
+.\scripts\start.ps1
+```
+
+That script will:
+1. create/use the Python 3.11 virtual environment,
+2. install the free/open-source dependencies,
+3. create the SQLite database and seed demo data,
+4. start the server at **http://127.0.0.1:8000**.
+
+Then open:
+
+- Web admin panel: <http://127.0.0.1:8000/admin>
+- API documentation: <http://127.0.0.1:8000/docs>
+- Health check: <http://127.0.0.1:8000/health>
+
+**Seed credentials** (development/test data only; never use these in production):
+
+| Role | Username | Password |
+|---|---|---|
+| Owner / Root Super Admin | `owner` | `Owner@12345` |
+| Company Admin (CEO) | `ceo` | `Ceo@12345` |
+| Restaurant Admin | `restaurant` | `Resto@12345` |
+| Delivery Partner | `delivery` | `Delivery@12345` |
+| Customer | `customer` | `Customer@12345` |
+| Customer | `customer2` | `Customer@12345` |
+| Support Admin | `support` | `Support@12345` |
+
+## Android apps
+
+Build installable APKs:
+
+```powershell
+.\scripts\build-apks.ps1
+```
+
+APKs are copied to `artifacts/apk/`:
+
+- `balajibiryani-customer-release.apk`
+- `balajibiryani-restaurant-release.apk`
+- `balajibiryani-delivery-release.apk`
+
+Install on a phone with `adb install -r <apk>` or by opening the file on the device (enable "Install unknown apps" for your file manager).
+
+**Connecting apps to the server**
+
+Release APKs contain **no localhost, emulator, or LAN default address**. On first launch, tap **Server URL** on the sign-in screen and enter the public HTTPS address of the deployed backend, for example `https://balaji.example.com`. The app appends `/api/v1` automatically and saves the address on the device, so testers enter it only once. Release builds allow HTTPS only; debug builds may use HTTP for local development.
+
+A missing server URL produces a friendly in-app message instead of a connection error to a non-existent address.
+
+## Cloud deployment status
+
+A provider-neutral Docker Compose + Caddy HTTPS deployment package is included in `deploy/`, with a full setup, backup, and migration guide in `docs/DEPLOYMENT.md`. It runs independently of this Windows computer after deployment.
+
+**No cloud deployment was performed from this build environment:** no cloud account credentials, cloud CLI, or hosting access were available. Therefore no public URLs or APK download links are claimed here. See `docs/DEPLOYMENT.md` and `docs/QA.md` for the exact remaining steps.
+
+## Central order workflow
+
+All orders begin in `PENDING_APPROVAL`. Only an authorized admin can approve or reject. The restaurant never sees an order before approval. Invalid status jumps are rejected by the backend. See `SPEC.md` section 4 for the full state machine.
+
+## Money, payments and refunds
+
+- All amounts are stored in **paise** (integer) with immutable snapshots on each order.
+- Supported methods in v1: **COD** and **MANUAL** verification (configuration-driven).
+- No card data is stored. No payment provider is required or integrated by default.
+- Frontend confirmation is never treated as authoritative; payment status is changed only by the backend/admin.
+- Refunds are tracked with records and follow the configured policy snapshot at order time.
+
+## Free-by-design choices
+
+- SQLite (embedded), Python/FastAPI, Java/Android SDK, server-rendered admin UI — all free/open source.
+- In-app notifications are DB-backed and polled while the app is active. No FCM/push account is required.
+- Optional SMTP email uses your own configured provider; no email service is bundled.
+- Navigation uses an external `geo:` intent, so no paid maps SDK.
+- Audio files are self-hosted and optional.
+
+## Costs you may choose to incur later (NOT required now)
+
+- Hosting/domain/HTTPS certificate for public access (a VPS + Let's Encrypt is low-cost). Development tunnels must never be used as production infrastructure.
+- A payment gateway if you want automatic online payments (fees apply; optional).
+- A push notification provider if you want background push beyond the free in-app polling (optional).
+- A paid support desk if you replace the built-in ticket system (optional).
+- Google Play Developer account only if you want Play Store distribution (one-time fee); development APKs are free.
+
+Nothing above is required for local development, and nothing is purchased automatically.
+
+## Documentation
+
+- `SPEC.md` — authoritative API/data contract.
+- `docs/ARCHITECTURE.md` — modules, request flow, data ownership.
+- `docs/RUNBOOK.md` — start/stop, backups, restore, APK install, troubleshooting.
+- `docs/SECURITY.md` — authentication, RBAC, privacy, what is enforced where.
+- `docs/LIMITATIONS.md` — honest list of v1 limitations and PENDING features.
+- `docs/DEPLOYMENT.md` — cloud deployment, backups, and Hostinger/VPS migration guide.
+- `docs/QA.md` — test plan, results, and honest deployment-status record.
+- `scripts/admin_check.py` — repeatable web-admin login/page/asset/cookie verification.
+
+## Important notes
+
+- The included signing keystore is **development-only** (`android/balajibiryani-release.jks`). Anyone with this keystore and its passwords can sign updates that replace your installed apps, so keep both private, back them up offline, and generate a new production keystore before public distribution. The passwords are currently in `android/local.properties` for local builds only; never commit or upload that file with real credentials.
+- Do not expose port 8000 directly to the internet. Use the Caddy HTTPS reverse proxy in `deploy/` and restrict the VPS firewall to ports 80/443.
+- The Owner account still cannot read private customer–delivery chat without an explicit `messages.read` grant, a stated reason, and an audit log entry.
+
+This is a real working system with deliberate v1 scope boundaries documented in `docs/LIMITATIONS.md` — read that file before deploying.

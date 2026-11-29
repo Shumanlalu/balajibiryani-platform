@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · Balaji Biryani Admin{% endblock %}
+{% block crumb %}Dashboard{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Good to see you, {{ me.username or 'Admin' }} 👋</h1><p class="muted">Here is what is happening across Balaji Biryani right now.</p></div><div class="head-actions"><a class="btn ghost" href="/admin/orders">Review orders</a><a class="btn primary" href="/admin/settings">Platform settings</a></div></div>
+
+<div class="stats" id="stats">
+  <div class="stat card"><span class="stat-ico orange">▤</span><div><small>Pending approval</small><strong id="statPending">—</strong></div></div>
+  <div class="stat card"><span class="stat-ico green">✓</span><div><small>Delivered today</small><strong id="statDelivered">—</strong></div></div>
+  <div class="stat card"><span class="stat-ico blue">₹</span><div><small>Today's revenue</small><strong id="statRevenue">—</strong></div></div>
+  <div class="stat card"><span class="stat-ico red">⚑</span><div><small>Open support tickets</small><strong id="statTickets">—</strong></div></div>
+</div>
+
+<div class="grid two">
+  <section class="card"><div class="card-head"><h2>Orders needing attention</h2><a class="link" href="/admin/orders">View all →</a></div><div id="recentOrders" class="table-wrap"><div class="loading">Loading orders…</div></div></section>
+  <section class="card"><div class="card-head"><h2>Quick actions</h2></div><div class="quick-grid">
+    <a class="quick" href="/admin/orders"><span>✓</span><strong>Approve orders</strong><small>Review the central queue</small></a>
+    <a class="quick" href="/admin/verification"><span>◉</span><strong>Verify partners</strong><small>Restaurants &amp; delivery</small></a>
+    <a class="quick" href="/admin/coupons"><span>%</span><strong>New coupon</strong><small>Launch a promotion</small></a>
+    <a class="quick" href="/admin/audio"><span>♪</span><strong>Sounds</strong><small>Configure alerts</small></a>
+    <a class="quick" href="/admin/backups"><span>⤓</span><strong>Back up data</strong><small>Safe copies of the database</small></a>
+    <a class="quick" href="/admin/health"><span>⌁</span><strong>System health</strong><small>Check the platform</small></a>
+  </div></section>
+</div>
+
+<section class="card"><div class="card-head"><h2>Activity</h2><a class="link" href="/admin/audit">Audit log →</a></div><div id="recentAudit" class="table-wrap"><div class="loading">Loading activity…</div></div></section>
+{% endblock %}
+{% block scripts %}
+<script>
+(async function () {
+  const err = friendlyError;
+  try {
+    const [dash, orders, audit] = await Promise.all([
+      api('/api/v1/admin/dashboard'),
+      api('/api/v1/admin/orders?limit=8'),
+      api('/api/v1/admin/audit?limit=8')
+    ]);
+    const d = dash.data || {}, o = unwrap(orders), a = unwrap(audit);
+    const pending = d.pending_orders ?? d.pending ?? (Array.isArray(o) ? o.filter(x => x.status === 'PENDING_APPROVAL').length : '—');
+    setText('statPending', pending);
+    setText('statDelivered', d.delivered_today ?? '—');
+    setText('statRevenue', money(d.revenue_today_cents));
+    setText('statTickets', d.open_tickets ?? '—');
+    renderTable('recentOrders', o.slice(0, 8), [
+      {key:'public_id', label:'Order'}, {key:'status', label:'Status', badge:true},
+      {key:'total_cents', label:'Total', money:true}, {key:'created_at', label:'Placed'}
+    ], {empty:'No orders yet. The kitchen is ready when you are.'});
+    renderTable('recentAudit', a.slice(0, 8), [
+      {key:'created_at', label:'When'}, {key:'actor_username', label:'Actor'},
+      {key:'action', label:'Action'}, {key:'entity', label:'Area'}
+    ], {empty:'No activity recorded yet.'});
+  } catch (e) { err(e); }
+})();
+</script>
+{% endblock %}

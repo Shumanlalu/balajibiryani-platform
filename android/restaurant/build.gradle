@@ -1,0 +1,49 @@
+plugins {
+    id 'com.android.application'
+}
+
+def localProps = new Properties()
+file('../local.properties').withInputStream { localProps.load(it) }
+
+android {
+    namespace 'com.balajibiryani.restaurant'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.balajibiryani.restaurant'
+        minSdk 23
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+        manifestPlaceholders = [cleartextEnabled: 'false']
+    }
+
+    signingConfigs {
+        release {
+            storeFile file(localProps.getProperty('balajibiryani.storeFile'))
+            storePassword localProps.getProperty('balajibiryani.storePassword')
+            keyAlias localProps.getProperty('balajibiryani.keyAlias')
+            keyPassword localProps.getProperty('balajibiryani.keyPassword')
+        }
+    }
+
+    buildTypes {
+        debug {
+            applicationIdSuffix '.debug'
+            manifestPlaceholders = [cleartextEnabled: 'true']
+        }
+        release {
+            signingConfig signingConfigs.release
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation project(':core')
+}

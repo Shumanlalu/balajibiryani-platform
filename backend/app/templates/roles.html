@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}Roles & Permissions · Balaji Biryani Admin{% endblock %}
+{% block crumb %}Roles & Permissions{% endblock %}
+{% block content %}
+<div class="page-head"><div><h1>Roles &amp; permissions</h1><p class="muted">The Owner is highest authority. Every other permission is explicitly granted and enforced by the backend.</p></div></div>
+<div class="grid two">
+  <section class="card"><div class="card-head"><h2>Roles</h2><button class="btn tiny ghost" id="newRole">+ New role</button></div><div id="rolesList" class="table-wrap"><div class="loading">Loading roles…</div></div></section>
+  <section class="card"><div class="card-head"><h2>Permissions</h2></div><div id="permsList" class="pill-cloud"><div class="loading">Loading permissions…</div></div></section>
+</div>
+<section class="card"><div class="card-head"><h2>Role permissions</h2><label class="inline">Role <select id="roleSelect"></select></label></div><div id="matrix" class="perm-grid"><div class="loading">Choose a role…</div></div><div class="card-foot"><button class="btn primary" id="savePerms">Save permissions</button></div></section>
+<section class="card"><div class="card-head"><h2>Add a role to a user</h2></div><div class="form-grid"><label>Username<input id="assignUsername" placeholder="e.g. manager01"></label><label>Role<select id="assignRole"></select></label><label>Scoped restaurant ID <small>(optional)</small><input id="assignRestaurant" type="number" placeholder="Leave empty for platform-wide"></label></div><div class="card-foot"><button class="btn primary" id="assignBtn">Assign role</button></div></section>
+{% endblock %}
+{% block scripts %}
+<script>
+let roles=[], perms=[];
+function load() {
+  Promise.all([api('/api/v1/admin/roles?limit=100'), api('/api/v1/admin/permissions?limit=200')]).then(([r,p]) => {
+    roles = unwrap(r); perms = unwrap(p);
+    renderTable('rolesList', roles, [{key:'name',label:'Role'},{key:'description',label:'Description'},{key:'is_system',label:'System'}], {empty:'No roles found.'});
+    document.getElementById('permsList').innerHTML = perms.length ? perms.map(x => `<span class="perm-pill">${esc(x.code || x.name)}</span>`).join('') : '<p class="muted">No permissions found.</p>';
+    const opts = roles.map(x => `<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
+    document.getElementById('roleSelect').innerHTML = opts;
+    document.getElementById('assignRole').innerHTML = opts;
+    if (roles.length) renderMatrix(roles[0].id);
+  }).catch(friendlyError);
+}
+async function renderMatrix(roleId) {
+  showLoading('matrix','Loading permissions…');
+  const r = await api('/api/v1/admin/roles/' + encodeURIComponent(roleId));
+  const role = r.data || {};
+  const granted = new Set(role.permissions || role.permission_codes || []);
+  document.getElementById('matrix').innerHTML = perms.map(p => {
+    const code = p.code || p.name;
+    const checked = granted.has(code) ? 'checked' : '';
+    const locked = role.name === 'OWNER' ? 'disabled title="Owner has all permissions; access is still audited"' : '';
+    return `<label class="check"><input type="checkbox" value="${esc(code)}" ${checked} ${locked}> ${esc(code)}</label>`;
+  }).join('');
+}
+document.getElementById('roleSelect').addEventListener('change', e => renderMatrix(e.target.value));
+document.getElementById('savePerms').addEventListener('click', async () => {
+  const roleId = document.getElementById('roleSelect').value;
+  const permission_codes = [...document.querySelectorAll('#matrix input:checked')].map(x => x.value);
+  try { await api('/api/v1/admin/roles/' + encodeURIComponent(roleId) + '/permissions', {method:'POST', body:{permission_codes}}); toast('Permissions updated.'); load(); }
+  catch(e) { friendlyError(e); }
+});
+document.getElementById('newRole').addEventListener('click', () => {
+  openModal('New role', '<label>Name<input id="rname"></label><label>Description<textarea id="rdesc" rows="2"></textarea></label>');
+  window.__modalSaveHandler = async () => {
+    const name = document.getElementById('rname').value.trim();
+    if (!name) { toast('Enter a role name.'); return; }
+    try { await api('/api/v1/admin/roles', {method:'POST', body:{name, description:document.getElementById('rdesc').value}}); closeModal(); toast('Role created.'); load(); }
+    catch(e) { friendlyError(e); }
+  };
+});
+document.getElementById('assignBtn').addEventListener('click', async () => {
+  const username = document.getElementById('assignUsername').value.trim();
+  const role = document.getElementById('assignRole').value;
+  const restaurant_id = document.getElementById('assignRestaurant').value;
+  if (!username || !role) { toast('Username and role are required.'); return; }
+  try {
+    const u = unwrap(await api('/api/v1/admin/users?limit=100')).find(x => x.username === username);
+    if (!u) { toast('User not found.'); return; }
+    const body = {role_codes:[roles.find(r => String(r.id) === String(role)).name]};
+    if (restaurant_id) body.restaurant_id = Number(restaurant_id);
+    await api('/api/v1/admin/users/' + encodeURIComponent(u.id) + '/roles', {method:'POST', body});
+    toast('Role added.');
+  } catch(e) { friendlyError(e); }
+});
+load();
+</script>
+{% endblock %}

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="api_base_url"></string>
+    <string name="core_app_name">Balaji Biryani</string>
+    <string name="core_ok">OK</string>
+    <string name="core_next">Next</string>
+    <string name="core_skip">Skip</string>
+    <string name="core_done">Done</string>
+    <string name="core_retry">Retry</string>
+    <string name="core_help">Help</string>
+    <string name="core_loading">Loading fresh food…</string>
+    <string name="core_empty">Nothing here yet.</string>
+    <string name="core_search">Search</string>
+    <string name="core_support_title">Balaji Biryani Support</string>
+</resources>

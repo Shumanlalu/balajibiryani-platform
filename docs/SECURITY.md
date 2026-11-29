@@ -1,0 +1,59 @@
+# Security and privacy
+
+## Authentication
+
+- Passwords are hashed with **bcrypt** (cost factor configured in code); plain passwords are never stored.
+- Access tokens are short-lived JWTs (15 minutes). Refresh tokens rotate on use and are stored only as hashes.
+- Failed logins are counted and the account is locked temporarily after repeated failures.
+- Optional TOTP MFA is available for privileged accounts.
+- Android apps store tokens in app-private `SharedPreferences`; admin cookies are `HttpOnly`, `SameSite=Lax`.
+
+## Authorization
+
+- Every privileged endpoint checks a backend permission code. Hiding a button in the UI is never the only control.
+- Restaurant-scoped endpoints verify that the staff member belongs to that restaurant.
+- Delivery endpoints verify assignment ownership.
+- Customer endpoints verify ownership of orders, addresses, tickets and notifications.
+- `messages.read` is a special permission: it requires an explicit grant, a non-empty reason on every request, and writes an audit record. Admins do not get blanket access to private chat.
+
+## Business-rule integrity
+
+- Prices, discounts, taxes and fees are recalculated server-side from database values.
+- Order state transitions are validated by a state machine; illegal transitions return HTTP 409.
+- Idempotency keys prevent duplicate orders/retries from creating duplicates.
+- Each order keeps snapshots of item prices, address and policy so later config changes do not rewrite history.
+
+## Input and files
+
+- Pydantic schemas validate request shapes; SQLAlchemy ORM prevents SQL injection.
+- Jinja2 autoescaping and `textContent`/`esc()` in JavaScript prevent XSS.
+- Uploads are validated by extension, MIME type and size. Uploaded documents are not exposed publicly; audio/images are served through controlled endpoints.
+- CSRF risk is reduced by `SameSite=Lax` cookies and JSON API design; admin state-changing requests should be same-origin.
+
+## Transport
+
+- Development uses cleartext HTTP for the emulator and localhost only.
+- Production requires HTTPS via a reverse proxy. Do not expose the raw server to the internet.
+
+## Privacy
+
+- Only data needed for delivery is collected.
+- Addresses and contact details are visible only to the customer, the assigned restaurant/partner where necessary, and authorized operations staff.
+- Partner location is not tracked in v1; no background location service is included.
+- Account deletion is requestable from the customer app and processed by an admin with an audit trail.
+- Logs never include passwords, tokens or message bodies. Real exception details are written only to server logs.
+- Error popups show friendly, humorous messages with Retry (only when safe) and Help buttons; they never expose stack traces.
+
+## Audit and backups
+
+- Admin mutations, refunds, role changes, verification decisions and message access are recorded in `audit_logs`.
+- Backups are written to a restricted local directory and contain personal data — protect them accordingly.
+- Data retention is configurable; follow applicable law before deleting records.
+
+## Things you must do in production
+
+- Set `JWT_SECRET` from a secure environment variable (never commit it).
+- Replace the development APK signing keystore.
+- Disable development recovery-token display.
+- Configure HTTPS and firewall rules.
+- Create strong unique passwords for seeded accounts immediately.
