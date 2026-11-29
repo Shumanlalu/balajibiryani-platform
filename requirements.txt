@@ -12,3 +12,4 @@ qrcode==8.2
 python-dotenv==1.2.4
 psycopg[binary]==3.3.9
 vercel-blob==0.6.2
+httpx==0.29.0
