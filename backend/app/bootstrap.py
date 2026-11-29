@@ -12,7 +12,7 @@ import uuid
 from app.config import settings
 from app.db import SessionLocal, init_db
 from app.models import Role, User, UserRole
-from app.seed import seed_baseline
+from app.seed import seed_baseline, seed_demo
 from app.security import hash_password
 from app.services import utcnow
 
@@ -26,6 +26,8 @@ def ensure_production_owner() -> None:
     init_db()
     seed_baseline()
     if not settings.is_prod:
+        if os.getenv("SEED_DEMO") == "1":
+            seed_demo()
         return
 
     username = _env("BALAJI_OWNER_USERNAME", "owner").lower()
