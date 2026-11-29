@@ -8,13 +8,13 @@ This file exists so nothing is overstated. Everything below is a deliberate scop
 - **Wallet** — deliberately not implemented, as requested.
 - **Automatic online card payments** — no payment gateway is integrated. COD and manual verification are supported. Adding a real gateway requires choosing a provider (usually paid) and is intentionally left as a configuration/integration decision.
 - **Push notifications (FCM/APNs)** — not included because it can require a Google/Apple account and external services. Apps poll in-app notifications while active. Background push can be added later if you accept the external dependency.
-- **Background GPS tracking** — not included. Location is only used through an external maps intent while a delivery is active. This protects partner privacy and battery life.
+- **Background GPS tracking** — not included. The delivery app sends a real device position only while its assignment screen is foregrounded, permission is granted, the network is online and the delivery is active. Terminal transitions delete the current row; no location history is retained.
 - **Automated SMS OTP** — not included (would require a paid SMS provider). Delivery proof uses an in-app OTP shown to the customer and entered by the partner. Account recovery uses configured tokens/email, not paid SMS.
 - **Automated email delivery** — the panel has SMTP settings, but you must configure your own provider. No paid email service is bundled or required.
 - **Menu image upload from Android** — restaurant app accepts image URLs; binary upload endpoints exist in the API but the UI uses URLs to keep APKs and bandwidth light. Audio upload is available in the web panel.
 - **Delivery assignment detail endpoint** — the delivery app reads its assignment list and then fetches `GET /orders/{id}` (authorized for the assigned partner) instead of a dedicated `/delivery/assignments/{id}` route.
 - **Chat for admins** — deliberately restricted. Even the Owner needs an explicit permission grant, a stated reason, and every access is audited.
-- **Native maps UI** — navigation opens an external `geo:` intent. No paid SDK and no heavy map library.
+- **Paid/native Google maps SDKs** — not used. Android and the admin panel render OSM tiles with open-source MapLibre; geocoding/routing go through the backend's Nominatim/OSRM proxy. An external `geo:` intent remains available as a navigation fallback. MapLibre's BSD licensing and vendored web assets are documented in `docs/LOCATION_DESIGN.md`.
 - **Multi-node horizontal scaling** — SQLite is single-server by design. For cluster deployment, migrate to PostgreSQL via SQLAlchemy and add migrations.
 
 ## Deliberate simplification

@@ -39,6 +39,13 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def _env_float(name: str, default: float) -> float:
+    try:
+        return float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        return default
+
+
 def _env_list(name: str, default: list[str]) -> list[str]:
     raw = os.getenv(name)
     if not raw:
@@ -63,6 +70,9 @@ DEFAULT_CONFIGS: dict[str, object] = {
     "cancellation.refund_after_prepare_percent": 50,
     "delivery.auto_assign": False,
     "delivery.accept_timeout_seconds": 120,
+    "location.update_min_seconds": 10,
+    "location.stale_after_seconds": 120,
+    "location.max_accuracy_m": 200,
     "auth.dev_recovery_tokens": True,
     "auth.min_password_length": 8,
     "maintenance.enabled": False,
@@ -120,6 +130,14 @@ class Settings:
     smtp_user: str = field(default_factory=lambda: _env("BALAJI_SMTP_USER", ""))
     smtp_password: str = field(default_factory=lambda: _env("BALAJI_SMTP_PASSWORD", ""))
     smtp_from: str = field(default_factory=lambda: _env("BALAJI_SMTP_FROM", "noreply@balajibiryani.local"))
+    # Free/self-hosted geo services. Public endpoints are conservative defaults;
+    # production deployments may point these at their own Nominatim/OSRM instances.
+    geocoder_url: str = field(default_factory=lambda: _env("BALAJI_GEOCODER_URL", "https://nominatim.openstreetmap.org").rstrip("/"))
+    router_url: str = field(default_factory=lambda: _env("BALAJI_ROUTER_URL", "https://router.project-osrm.org").rstrip("/"))
+    geo_user_agent: str = field(
+        default_factory=lambda: _env("BALAJI_GEO_USER_AGENT", "BalajiBiryaniPlatform/1.0 (contact: help@balajibiryani.local)")
+    )
+    geo_timeout_seconds: float = field(default_factory=lambda: _env_float("BALAJI_GEO_TIMEOUT_SECONDS", 6.0))
 
     @property
     def database_source(self) -> str:

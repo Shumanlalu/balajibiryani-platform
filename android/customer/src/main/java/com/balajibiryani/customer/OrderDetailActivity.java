@@ -7,25 +7,71 @@ import android.os.Bundle;
 import android.view.View;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 
 import com.balajibiryani.core.ApiActivity;
 import com.balajibiryani.core.ApiClient;
 import com.balajibiryani.core.AppError;
 import com.balajibiryani.core.Json;
+import com.balajibiryani.core.MapController;
+import com.balajibiryani.core.MapGeoJson;
+import com.balajibiryani.core.TripTracker;
 import com.balajibiryani.core.Ui;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import org.maplibre.android.maps.MapView;
+
 /** Order status, events, tracking and post-delivery actions. */
 public final class OrderDetailActivity extends ApiActivity {
     private static final int FORM = 21;
     private JSONObject order = new JSONObject();
+    private JSONObject latestTracking = new JSONObject();
+    private MapView mapView;
+    private MapController mapController;
+    private LinearLayout mapCard;
+    private TextView trackingText;
+    private Button openLocationBtn;
+    private TripTracker tracker;
+    private double liveLatitude = Double.NaN;
+    private double liveLongitude = Double.NaN;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         screen(extra("title").isEmpty() ? "Order" : extra("title"), "Status, events and tracking");
+        mapCard = Ui.card(this);
+        trackingText = Ui.text(this, "Live tracking is not available yet.", 13, false,
+                getResources().getColor(com.balajibiryani.core.R.color.bb_muted));
+        mapCard.addView(trackingText);
+        mapView = new MapView(this);
+        mapView.setLayoutParams(new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT,
+                Ui.dp(this, 250)));
+        mapCard.addView(mapView);
+        openLocationBtn = Ui.button(this, "Open live location in maps app", false);
+        openLocationBtn.setVisibility(View.GONE);
+        openLocationBtn.setOnClickListener(v -> {
+            if (!MapGeoJson.valid(liveLatitude, liveLongitude)) return;
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("geo:" + liveLatitude + ","
+                        + liveLongitude + "?q=" + liveLatitude + "," + liveLongitude)));
+            } catch (Exception e) {
+                toast("No maps app is installed.");
+            }
+        });
+        mapCard.addView(openLocationBtn);
+        mapView.onCreate(savedInstanceState);
+        mapController = new MapController(this, mapView);
+        tracker = new TripTracker(this, "/orders/" + extra("id") + "/tracking", new TripTracker.Listener() {
+            @Override public void onUpdate(JSONObject payload) {
+                latestTracking = payload;
+                renderTracking(payload);
+            }
+            @Override public void onError(AppError error) {
+                trackingText.setText("Live tracking is unavailable right now. Pull to refresh the order.");
+            }
+        });
         load();
     }
 
@@ -54,10 +100,12 @@ public final class OrderDetailActivity extends ApiActivity {
         Ui.addPair(this, summary, "Total", Json.money(order, "total_cents"));
         root.addView(summary);
 
-        String snapshot = Json.str(order, "address_snapshot");
-        if (!snapshot.isEmpty()) {
+        JSONObject snapshot = order.optJSONObject("address_snapshot_json");
+        if (snapshot == null || snapshot.length() == 0) snapshot = order.optJSONObject("address_snapshot");
+        String snapshotText = formatAddress(snapshot);
+        if (!snapshotText.isEmpty()) {
             LinearLayout address = Ui.card(this);
-            Ui.addPair(this, address, "Delivery address", snapshot);
+            Ui.addPair(this, address, "Delivery address", snapshotText);
             root.addView(address);
         }
 
@@ -92,21 +140,11 @@ public final class OrderDetailActivity extends ApiActivity {
             Ui.addPair(this, card, "Partner", Json.str(delivery, "partner_name", "partner_id"));
             Ui.addPair(this, card, "Status", Json.title(Json.str(delivery, "status")));
             root.addView(card);
-            String lat = Json.str(delivery, "latitude", "lat", "current_lat");
-            String lng = Json.str(delivery, "longitude", "lng", "current_lng");
-            if (!lat.isEmpty() && !lng.isEmpty()) {
-                Button maps = Ui.button(this, "Open live location", false);
-                maps.setOnClickListener(v -> {
-                    try {
-                        startActivity(new Intent(Intent.ACTION_VIEW,
-                                Uri.parse("geo:" + lat + "," + lng + "?q=" + lat + "," + lng)));
-                    } catch (Exception e) {
-                        toast("No maps app is installed.");
-                    }
-                });
-                root.addView(maps);
-            }
         }
+
+        Ui.section(this, root, "Live tracking");
+        renderTracking(latestTracking);
+        root.addView(mapCard);
 
         Ui.section(this, root, "Actions");
         if ("ASSIGNED".equals(status) || "PICKED_UP".equals(status)
@@ -137,6 +175,56 @@ public final class OrderDetailActivity extends ApiActivity {
         root.addView(refresh);
     }
 
+    private static String formatAddress(JSONObject snapshot) {
+        if (snapshot == null) return "";
+        String formatted = Json.str(snapshot, "formatted_address");
+        if (!formatted.isEmpty()) return formatted;
+        String composed = "";
+        for (String key : new String[]{"full_name", "house", "street", "area", "landmark", "city",
+                "district", "state", "pincode", "line1", "line2"}) {
+            String value = Json.str(snapshot, key);
+            if (!value.isEmpty()) composed += (composed.isEmpty() ? "" : ", ") + value;
+        }
+        return composed.trim();
+    }
+
+    private void renderTracking(JSONObject payload) {
+        if (mapController == null || trackingText == null) return;
+        if (payload == null || payload.length() == 0) {
+            trackingText.setText("Waiting for the assigned delivery partner to share a position.");
+            openLocationBtn.setVisibility(View.GONE);
+            mapController.clear();
+            return;
+        }
+        JSONObject location = payload.optJSONObject("location");
+        double lat = MapGeoJson.lat(location);
+        double lng = MapGeoJson.lng(location);
+        boolean available = location != null && Json.bool(location, "available")
+                && MapGeoJson.valid(lat, lng);
+        StringBuilder text = new StringBuilder();
+        text.append("Status: ").append(Json.title(Json.str(payload, "status")));
+        String eta = Json.str(payload, "eta_minutes");
+        if (!eta.isEmpty()) {
+            text.append(" · ETA ").append(eta).append(" min (")
+                    .append(Json.str(payload, "eta_basis", "unavailable")).append(")");
+        }
+        if (available) {
+            liveLatitude = lat;
+            liveLongitude = lng;
+            text.append("\nPartner: ").append(Json.str(location, "partner_name"))
+                    .append(" · ").append(Json.bool(location, "is_stale") ? "Stale" : "Live")
+                    .append(" · recorded ").append(Json.str(location, "recorded_at", "unknown"));
+            openLocationBtn.setVisibility(View.VISIBLE);
+        } else {
+            liveLatitude = Double.NaN;
+            liveLongitude = Double.NaN;
+            text.append("\nNo partner position shared yet.");
+            openLocationBtn.setVisibility(View.GONE);
+        }
+        trackingText.setText(text.toString());
+        mapController.setTrip(payload);
+    }
+
     private void openForm(String preset, String title, String endpoint, String method) {
         Intent i = new Intent(this, com.balajibiryani.core.FormScreen.class);
         i.putExtra("fieldsPreset", preset);
@@ -152,6 +240,29 @@ public final class OrderDetailActivity extends ApiActivity {
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == FORM && resultCode == RESULT_OK) load();
+    }
+
+    @Override protected void onStart() { super.onStart(); if (mapController != null) mapController.onStart(); }
+    @Override protected void onResume() {
+        super.onResume();
+        if (mapController != null) mapController.onResume();
+        if (tracker != null) tracker.start();
+    }
+    @Override protected void onPause() {
+        if (tracker != null) tracker.stop();
+        if (mapController != null) mapController.onPause();
+        super.onPause();
+    }
+    @Override protected void onStop() { if (mapController != null) mapController.onStop(); super.onStop(); }
+    @Override protected void onDestroy() {
+        if (tracker != null) tracker.stop();
+        if (mapController != null) mapController.onDestroy();
+        super.onDestroy();
+    }
+    @Override public void onLowMemory() { if (mapController != null) mapController.onLowMemory(); super.onLowMemory(); }
+    @Override protected void onSaveInstanceState(Bundle state) {
+        if (mapController != null) mapController.onSaveInstanceState(state);
+        super.onSaveInstanceState(state);
     }
 
     private void reorder() {

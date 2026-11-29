@@ -24,11 +24,12 @@ from app.schemas import (
     DeliveryPatchIn,
     DeliveryRegisterIn,
     FailIn,
+    LocationUpdateIn,
     OnlineIn,
     PickupIn,
     ReasonIn,
 )
-from app.security import CurrentUser, require_approved, role_names
+from app.security import CurrentUser, check_rate_limit, require_approved, role_names
 from app.services import (
     audit as write_audit,
     create_payout,
@@ -37,7 +38,10 @@ from app.services import (
     jloads,
     model_dict,
     notify,
+    record_partner_location,
     serialize_order,
+    snapshot_trip_coordinates,
+    tracking_http_response,
     transition_order,
     utcnow,
 )
@@ -195,6 +199,42 @@ def list_assignments(
     return ok({"items": items, "total": len(items), "page": 1})
 
 
+@router.post("/delivery/assignments/{assignment_id}/location")
+def share_location(
+    assignment_id: int,
+    payload: LocationUpdateIn,
+    user: CurrentUser,
+    db: Session = Depends(get_db),
+):
+    """Foreground-only position ping for the partner's own active assignment."""
+    partner(user)
+    check_rate_limit(f"delivery:location:{user.id}", limit=30, window_seconds=60)
+    assignment = db.get(DeliveryAssignment, assignment_id)
+    if assignment is None or assignment.partner_id != user.id:
+        raise AppError("NOT_FOUND", "That assignment isn't yours.", 404)
+    row = record_partner_location(db, user, assignment, payload)
+    return ok({
+        "order_id": row.order_id,
+        "recorded_at": row.recorded_at.isoformat() if row.recorded_at else None,
+        "sequence": row.sequence,
+        "accepted": True,
+    })
+
+
+@router.get("/delivery/assignments/{assignment_id}/tracking")
+def assignment_tracking(
+    assignment_id: int, request: Request, user: CurrentUser, db: Session = Depends(get_db)
+):
+    partner(user)
+    assignment = db.get(DeliveryAssignment, assignment_id)
+    if assignment is None or assignment.partner_id != user.id:
+        raise AppError("NOT_FOUND", "That assignment isn't yours.", 404)
+    order = db.get(Order, assignment.order_id)
+    if order is None:
+        raise AppError("NOT_FOUND", "That order is no longer available.", 404)
+    return tracking_http_response(db, order, request)
+
+
 @router.post("/delivery/assignments/{assignment_id}/accept")
 def accept_assignment(
     assignment_id: int, user: CurrentUser, db: Session = Depends(get_db)
@@ -228,6 +268,7 @@ def accept_assignment(
     delivery.partner_id = user.id
     delivery.status = "ASSIGNED"
     delivery.accepted_at = utcnow()
+    snapshot_trip_coordinates(db, order)
     db.flush()
     if order.status in ("READY_FOR_PICKUP", "FAILED_DELIVERY"):
         transition_order(db, order, "ASSIGNED", user, "Partner accepted delivery")

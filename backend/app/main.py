@@ -12,7 +12,7 @@ from sqlalchemy import text
 
 from app.admin_ui import router as admin_ui_router
 from app.bootstrap import ensure_production_owner
-from app.api import admin, auth, catalog, customer, delivery, restaurant
+from app.api import admin, auth, catalog, customer, delivery, geo, restaurant
 from app.config import settings, validate_production_settings
 from app.db import SCHEMA_VERSION, SessionLocal, engine, init_db
 from app.errors import AppError, ok, register_error_handlers
@@ -55,7 +55,7 @@ app.add_middleware(
 register_error_handlers(app)
 
 API_PREFIX = "/api/v1"
-for module in (catalog, auth, customer, restaurant, delivery, admin):
+for module in (catalog, auth, customer, restaurant, delivery, geo, admin):
     app.include_router(module.router, prefix=API_PREFIX)
 
 # Web admin panel routes are owned by the integrator.

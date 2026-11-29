@@ -77,6 +77,7 @@ from app.services import (
     get_config,
     iso,
     jloads,
+    live_deliveries,
     model_dict,
     serialize_config,
     serialize_coupon,
@@ -281,6 +282,22 @@ def dashboard(
             "recent_orders": [serialize_order(order, db, include_items=False) for order in recent],
         }
     )
+
+
+@router.get("/admin/live-deliveries")
+def live_delivery_map(
+    user: User = Depends(require_permission("delivery.live_view")),
+    db: Session = Depends(get_db),
+):
+    """Current delivery positions for authorized operations staff only."""
+    check_rate_limit(f"admin:live:{user.id}", limit=60, window_seconds=60)
+    items = live_deliveries(db)
+    return ok({
+        "items": items,
+        "total": len(items),
+        "server_time": iso(utcnow()),
+        "note": "Current positions only; no location history is stored or returned.",
+    })
 
 
 @router.get("/admin/analytics")

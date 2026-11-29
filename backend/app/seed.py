@@ -62,6 +62,7 @@ PERMISSION_CODES = [
     "restaurant.staff.manage",
     "payouts.view",
     "payouts.manage",
+    "delivery.live_view",
 ]
 
 ROLE_PERMISSIONS: dict[str, list[str]] = {
@@ -74,6 +75,7 @@ ROLE_PERMISSIONS: dict[str, list[str]] = {
         "config.manage",
         "audit.view",
         "payments.view",
+        "delivery.live_view",
     ],
     "SUPPORT": [
         "support.manage",
@@ -98,10 +100,11 @@ ROLE_PERMISSIONS: dict[str, list[str]] = {
         "orders.cancel",
         "restaurants.view",
         "partners.view",
+        "delivery.live_view",
     ],
     "RESTAURANT_ADMIN": ["restaurants.manage", "orders.view", "restaurant.staff.manage"],
     "RESTAURANT_STAFF": ["orders.view"],
-    "DELIVERY_OPERATIONS": ["partners.view", "partners.manage", "orders.assign"],
+    "DELIVERY_OPERATIONS": ["partners.view", "partners.manage", "orders.assign", "delivery.live_view"],
     "CUSTOMER": [],
     "DELIVERY_PARTNER": [],
 }
@@ -253,6 +256,11 @@ def seed_demo() -> None:
         else:
             restaurant.owner_user_id = restaurant_admin.id
             restaurant.approval_status = "APPROVED"
+        if restaurant.latitude is None or restaurant.longitude is None:
+            restaurant.latitude = 12.9716
+            restaurant.longitude = 77.5946
+            restaurant.geo_accuracy_m = 25
+            restaurant.geo_updated_at = utcnow()
         restaurant_admin.is_approved = True
         db.flush()
 

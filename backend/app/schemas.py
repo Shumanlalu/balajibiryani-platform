@@ -90,6 +90,26 @@ class AddressIn(InModel):
     pincode: str | None = None
     instructions: str | None = None
     is_default: bool = False
+    # Structured fields + exact confirmed coordinates (all optional for compatibility).
+    full_name: str | None = None
+    house: str | None = None
+    street: str | None = None
+    area: str | None = None
+    district: str | None = None
+    state: str | None = None
+    contact: str | None = None
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, ge=0, le=100000)
+    location_source: str | None = None
+    formatted_address: str | None = None
+
+    @field_validator("latitude", "longitude", "accuracy_m")
+    @classmethod
+    def finite_coordinate(cls, value: float | None) -> float | None:
+        if value is not None and (value != value or value in (float("inf"), float("-inf"))):
+            raise ValueError("coordinate must be finite")
+        return value
 
 
 class AddressPatchIn(InModel):
@@ -101,6 +121,25 @@ class AddressPatchIn(InModel):
     pincode: str | None = None
     instructions: str | None = None
     is_default: bool | None = None
+    full_name: str | None = None
+    house: str | None = None
+    street: str | None = None
+    area: str | None = None
+    district: str | None = None
+    state: str | None = None
+    contact: str | None = None
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, ge=0, le=100000)
+    location_source: str | None = None
+    formatted_address: str | None = None
+
+    @field_validator("latitude", "longitude", "accuracy_m")
+    @classmethod
+    def finite_coordinate(cls, value: float | None) -> float | None:
+        if value is not None and (value != value or value in (float("inf"), float("-inf"))):
+            raise ValueError("coordinate must be finite")
+        return value
 
 
 class CartItemIn(InModel):
@@ -194,6 +233,9 @@ class RestaurantRegisterIn(InModel):
     document_path: str | None = None
     prep_time_min: int = 20
     capacity: int = 20
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    geo_accuracy_m: float | None = Field(default=None, ge=0, le=10000)
 
 
 class RestaurantPatchIn(InModel):
@@ -208,6 +250,9 @@ class RestaurantPatchIn(InModel):
     banner_url: str | None = None
     prep_time_min: int | None = None
     capacity: int | None = None
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    geo_accuracy_m: float | None = Field(default=None, ge=0, le=10000)
     config_json: dict[str, Any] | None = None
 
 
@@ -321,6 +366,23 @@ class FailIn(InModel):
 class DeliveryIssueIn(InModel):
     order_id: int
     description: str
+
+
+class LocationUpdateIn(InModel):
+    """A single foreground partner position. Replaces the previous current row."""
+
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy_m: float | None = Field(default=None, ge=0, le=100000)
+    source: Literal["gps", "network", "manual"] = "gps"
+    recorded_at: datetime | None = None
+
+    @field_validator("latitude", "longitude", "accuracy_m")
+    @classmethod
+    def finite_coordinate(cls, value: float | None) -> float | None:
+        if value is not None and (value != value or value in (float("inf"), float("-inf"))):
+            raise ValueError("coordinate must be finite")
+        return value
 
 
 # ---------------------------------------------------------------------------

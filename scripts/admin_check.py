@@ -67,6 +67,7 @@ def main() -> int:
         api_paths = [
             "/api/v1/auth/me",
             "/api/v1/admin/dashboard",
+            "/api/v1/admin/live-deliveries",
             "/api/v1/admin/orders",
             "/api/v1/admin/users",
             "/api/v1/admin/configs",

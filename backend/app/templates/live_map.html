@@ -1,0 +1,252 @@
+{% extends "base.html" %}
+{% block title %}Live Delivery Map · Balaji Biryani Admin{% endblock %}
+{% block crumb %}Live Delivery Map{% endblock %}
+{% block head %}
+<link rel="stylesheet" href="/admin-static/vendor/maplibre-gl.css?v=1">
+<style>
+  .live-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(280px, .85fr); gap: 16px; }
+  #liveMap { width: 100%; height: min(62vh, 620px); min-height: 420px; border-radius: 14px; overflow: hidden; }
+  .live-list { max-height: min(62vh, 620px); overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+  .live-row { border: 1px solid rgba(255,255,255,.09); border-radius: 12px; padding: 11px 12px; background: rgba(255,255,255,.025); }
+  .live-row.stale { border-color: rgba(148,163,184,.55); opacity: .78; }
+  .live-row-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .live-row-top strong { letter-spacing: .02em; }
+  .live-meta { display: flex; flex-wrap: wrap; gap: 6px 14px; margin-top: 7px; color: var(--muted, #a8a8a8); font-size: 12px; }
+  .badge { border-radius: 999px; padding: 2px 9px; font-size: 11px; font-weight: 700; border: 1px solid currentColor; }
+  .badge.live { color: #4ade80; }
+  .badge.stale { color: #cbd5e1; }
+  .badge.offline { color: #fca5a5; }
+  .map-legend { display: flex; flex-wrap: wrap; gap: 12px; font-size: 12px; margin-top: 10px; color: var(--muted, #a8a8a8); }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; margin-right: 5px; vertical-align: -1px; }
+  .dot.partner { background: #7c3aed; }
+  .dot.stale { background: #9ca3af; }
+  .dot.pickup { background: #16a34a; }
+  .dot.drop { background: #dc2626; }
+  @media (max-width: 980px) { .live-layout { grid-template-columns: 1fr; } }
+</style>
+{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>Live delivery map</h1>
+    <p class="muted">Current partner positions only. No location history is stored or displayed. Access requires <code>delivery.live_view</code>.</p>
+  </div>
+  <button class="btn ghost" id="refreshBtn">↻ Refresh now</button>
+</div>
+
+<div class="stats" id="liveStats">
+  <div class="stat card"><small>Active deliveries</small><strong id="mActive">—</strong></div>
+  <div class="stat card"><small>Live positions</small><strong id="mLive">—</strong></div>
+  <div class="stat card"><small>Stale positions</small><strong id="mStale">—</strong></div>
+  <div class="stat card"><small>Last poll</small><strong id="mPoll" style="font-size:15px">—</strong></div>
+</div>
+
+<div class="live-layout">
+  <section class="card">
+    <div class="card-head"><h2>Operations map</h2><span id="pollState" class="muted">Connecting…</span></div>
+    <div id="liveMap" aria-label="Live delivery map"></div>
+    <div class="map-legend">
+      <span><i class="dot partner"></i>Partner</span>
+      <span><i class="dot stale"></i>Stale / approximate</span>
+      <span><i class="dot pickup"></i>Pickup</span>
+      <span><i class="dot drop"></i>Drop-off</span>
+      <span>© OpenStreetMap contributors · MapLibre GL JS (BSD-3)</span>
+    </div>
+  </section>
+  <section class="card">
+    <div class="card-head"><h2>Active deliveries</h2></div>
+    <div id="liveList" class="live-list"><p class="muted">Loading…</p></div>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="/admin-static/vendor/maplibre-gl.js?v=1"></script>
+<script>
+'use strict';
+let liveMap = null;
+let liveEtag = null;
+let liveTimer = null;
+let fittedOnce = false;
+
+const OSM_STYLE = {
+  version: 8,
+  sources: {
+    osm: {
+      type: 'raster',
+      tiles: ['https://tile.openstreetmap.org/{z}/{x}/{y}.png'],
+      tileSize: 256,
+      attribution: '© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> contributors'
+    }
+  },
+  layers: [{ id: 'osm-raster', type: 'raster', source: 'osm' }]
+};
+
+function geoPoint(kind, coord, props) {
+  if (!coord || !Number.isFinite(Number(coord.latitude)) || !Number.isFinite(Number(coord.longitude))) return null;
+  return {
+    type: 'Feature',
+    geometry: { type: 'Point', coordinates: [Number(coord.longitude), Number(coord.latitude)] },
+    properties: Object.assign({ kind: kind }, props || {})
+  };
+}
+
+function renderList(items) {
+  const host = $('liveList');
+  if (!host) return;
+  if (!items.length) { host.innerHTML = '<p class="muted">No active deliveries with a shared position right now.</p>'; return; }
+  host.innerHTML = items.map(item => {
+    const loc = item.location || {};
+    const available = !!loc.available;
+    const stale = available && !!loc.is_stale;
+    const badge = !available ? 'offline' : (stale ? 'stale' : 'live');
+    const badgeText = !available ? 'No GPS' : (stale ? 'Stale' : 'Live');
+    const age = available && loc.age_seconds !== null && loc.age_seconds !== undefined
+      ? Math.round(Number(loc.age_seconds)) + 's ago' : '—';
+    const eta = item.eta_minutes !== null && item.eta_minutes !== undefined
+      ? esc(item.eta_minutes) + ' min (' + esc(item.eta_basis || 'unavailable') + ')' : 'Unavailable';
+    return `<div class="live-row ${stale ? 'stale' : ''}">
+      <div class="live-row-top"><strong>#${esc(item.order_public_id || item.order_id)}</strong><span class="badge ${badge}">${badgeText}</span></div>
+      <div class="muted">${esc(human(item.status))}${item.partner ? ' · ' + esc(item.partner.name) : ''}</div>
+      <div class="live-meta"><span>Updated ${esc(age)}</span><span>ETA ${eta}</span><span>Order ${esc(item.order_id)}</span></div>
+    </div>`;
+  }).join('');
+}
+
+function renderMap(data) {
+  const items = Array.isArray(data.items) ? data.items : [];
+  const points = [];
+  const routes = [];
+  const bounds = [];
+  items.forEach(item => {
+    const label = item.order_public_id || ('Order ' + item.order_id);
+    const shared = {
+      label: label,
+      status: String(item.status || ''),
+      partner: item.partner ? String(item.partner.name || '') : '',
+      eta: item.eta_minutes === null || item.eta_minutes === undefined ? 'Unavailable' : String(item.eta_minutes) + ' min'
+    };
+    const pickup = geoPoint('pickup', item.pickup, shared);
+    const drop = geoPoint('drop', item.drop, shared);
+    if (pickup) { points.push(pickup); bounds.push(pickup.geometry.coordinates); }
+    if (drop) { points.push(drop); bounds.push(drop.geometry.coordinates); }
+
+    const loc = item.location || {};
+    if (loc.available && Number.isFinite(Number(loc.latitude)) && Number.isFinite(Number(loc.longitude))) {
+      const stale = !!loc.is_stale;
+      const partner = geoPoint('partner', { latitude: loc.latitude, longitude: loc.longitude }, Object.assign({}, shared, {
+        stale: stale ? 'true' : 'false',
+        accuracy: loc.accuracy_m === null || loc.accuracy_m === undefined ? 'unknown' : Math.round(Number(loc.accuracy_m)) + ' m',
+        updated: loc.recorded_at || 'unknown'
+      }));
+      if (partner) { points.push(partner); bounds.push(partner.geometry.coordinates); }
+    }
+
+    // Draw only a real router geometry; unavailable routes stay undrawn.
+    if (item.route && item.route.available && item.route.geometry) {
+      routes.push({ type: 'Feature', geometry: item.route.geometry, properties: { label: label, source: item.route.source || '' } });
+    }
+  });
+
+  const pointData = { type: 'FeatureCollection', features: points };
+  const routeData = { type: 'FeatureCollection', features: routes };
+  if (!liveMap.isStyleLoaded()) return;
+  liveMap.getSource('live-points').setData(pointData);
+  liveMap.getSource('live-routes').setData(routeData);
+  if (!fittedOnce && bounds.length) {
+    fittedOnce = true;
+    if (bounds.length === 1) liveMap.easeTo({ center: bounds[0], zoom: 12, duration: 0 });
+    else liveMap.fitBounds(bounds, { padding: 64, maxZoom: 13, duration: 0 });
+  }
+
+  const live = items.filter(item => item.location && item.location.available && !item.location.is_stale).length;
+  const stale = items.filter(item => item.location && item.location.available && item.location.is_stale).length;
+  setText('mActive', items.length);
+  setText('mLive', live);
+  setText('mStale', stale);
+  setText('mPoll', data.server_time ? String(data.server_time).replace('T', ' ').replace('Z', ' UTC') : 'just now');
+  renderList(items);
+}
+
+async function loadLive(force) {
+  if (!liveMap) return;
+  try {
+    const headers = {};
+    if (liveEtag && !force) headers['If-None-Match'] = liveEtag;
+    const response = await fetch('/api/v1/admin/live-deliveries', { headers: headers, credentials: 'same-origin' });
+    if (response.status === 401) { window.location.href = '/admin/refresh-token'; return; }
+    if (response.status === 304) { setText('pollState', 'No changes'); return; }
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      const err = payload && payload.error ? payload.error : null;
+      const failure = new Error((err && err.message) || 'Live map update failed.');
+      failure.code = err && err.code;
+      throw failure;
+    }
+    liveEtag = response.headers.get('ETag') || null;
+    renderMap(payload.data || {});
+    setText('pollState', 'Updated ' + new Date().toLocaleTimeString());
+  } catch (error) {
+    friendlyError(error);
+    setText('pollState', 'Update failed — retrying');
+  }
+}
+
+function initLiveMap() {
+  if (typeof maplibregl === 'undefined') {
+    setText('pollState', 'Map library unavailable');
+    toast('Map library could not be loaded.', true);
+    return;
+  }
+  liveMap = new maplibregl.Map({
+    container: 'liveMap',
+    style: OSM_STYLE,
+    center: [78.9, 22.0],
+    zoom: 4.3,
+    attributionControl: true
+  });
+  liveMap.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'top-right');
+  liveMap.on('load', () => {
+    liveMap.addSource('live-routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    liveMap.addLayer({
+      id: 'live-route-line', type: 'line', source: 'live-routes',
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': '#2563eb', 'line-width': 3, 'line-opacity': 0.85 }
+    });
+    liveMap.addSource('live-points', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    liveMap.addLayer({
+      id: 'live-trip-points', type: 'circle', source: 'live-points',
+      filter: ['in', ['get', 'kind'], ['literal', ['pickup', 'drop']]],
+      paint: {
+        'circle-radius': 7,
+        'circle-color': ['case', ['==', ['get', 'kind'], 'pickup'], '#16a34a', '#dc2626'],
+        'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2
+      }
+    });
+    liveMap.addLayer({
+      id: 'live-partner-points', type: 'circle', source: 'live-points',
+      filter: ['==', ['get', 'kind'], 'partner'],
+      paint: {
+        'circle-radius': ['case', ['==', ['get', 'stale'], 'true'], 7, 9],
+        'circle-color': ['case', ['==', ['get', 'stale'], 'true'], '#9ca3af', '#7c3aed'],
+        'circle-stroke-color': '#ffffff', 'circle-stroke-width': 2,
+        'circle-opacity': ['case', ['==', ['get', 'stale'], 'true'], 0.7, 1]
+      }
+    });
+    liveMap.on('click', ['live-trip-points', 'live-partner-points'], event => {
+      const feature = event.features && event.features[0];
+      if (!feature) return;
+      const p = feature.properties || {};
+      const html = `<strong>${esc(p.label)}</strong><br>${esc(human(p.status))}${p.partner ? ' · ' + esc(p.partner) : ''}` +
+        (p.kind === 'partner' ? `<br>Stale: ${esc(p.stale)} · Accuracy: ${esc(p.accuracy)}<br>Recorded: ${esc(p.updated)}` : '');
+      new maplibregl.Popup().setLngLat(feature.geometry.coordinates).setHTML(html).addTo(liveMap);
+    });
+    loadLive(true);
+    liveTimer = setInterval(() => loadLive(false), 10000);
+  });
+}
+
+document.getElementById('refreshBtn').addEventListener('click', () => loadLive(true));
+window.addEventListener('beforeunload', () => { if (liveTimer) clearInterval(liveTimer); });
+initLiveMap();
+</script>
+{% endblock %}

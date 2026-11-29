@@ -158,4 +158,20 @@ public final class Json {
         } catch (Exception ignored) {}
         return o;
     }
+
+    /** Human-readable order/address snapshot without inventing any address text. */
+    public static String addressText(JSONObject snapshot) {
+        if (snapshot == null) return "";
+        String formatted = str(snapshot, "formatted_address");
+        if (!formatted.isEmpty()) return formatted;
+        StringBuilder b = new StringBuilder();
+        for (String key : new String[]{"full_name", "house", "street", "area", "landmark", "city",
+                "district", "state", "pincode", "line1", "line2"}) {
+            String value = str(snapshot, key);
+            if (value.isEmpty()) continue;
+            if (b.length() > 0) b.append(", ");
+            b.append(value);
+        }
+        return b.toString().trim();
+    }
 }

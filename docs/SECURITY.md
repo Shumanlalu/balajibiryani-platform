@@ -39,7 +39,9 @@
 
 - Only data needed for delivery is collected.
 - Addresses and contact details are visible only to the customer, the assigned restaurant/partner where necessary, and authorized operations staff.
-- Partner location is not tracked in v1; no background location service is included.
+- Partner location is shared only for an active, assigned delivery while the delivery screen is foregrounded, with runtime permission and an online connection. The backend validates assignment ownership/state, accuracy, minimum interval and device time; terminal order transitions delete the single current-position row. No history is kept and no background location service exists.
+- Customer, restaurant and delivery tracking endpoints are scoped to the order/assignment the caller is entitled to see. The admin live map requires `delivery.live_view` and returns only active current positions; coordinates are never public. Tracking responses carry `Cache-Control: no-store` and ETags for cheap 304 polling.
+- Address coordinates are captured only from a confirmed map pin/device fix, validated for range, and shown only to the customer, assigned restaurant/partner where necessary, and authorized operations staff.
 - Account deletion is requestable from the customer app and processed by an admin with an audit trail.
 - Logs never include passwords, tokens or message bodies. Real exception details are written only to server logs.
 - Error popups show friendly, humorous messages with Retry (only when safe) and Help buttons; they never expose stack traces.

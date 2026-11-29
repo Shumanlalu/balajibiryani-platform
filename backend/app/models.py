@@ -12,6 +12,7 @@ from sqlalchemy import (
     Boolean,
     Date,
     DateTime,
+    Float,
     ForeignKey,
     Index,
     Integer,
@@ -168,6 +169,19 @@ class Address(Base, TimeMixin):
     pincode: Mapped[str | None] = mapped_column(String(20))
     instructions: Mapped[str | None] = mapped_column(Text)
     is_default: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Structured manual-entry fields and the exact coordinates the customer confirmed.
+    full_name: Mapped[str | None] = mapped_column(String(200))
+    house: Mapped[str | None] = mapped_column(String(200))
+    street: Mapped[str | None] = mapped_column(String(300))
+    area: Mapped[str | None] = mapped_column(String(200))
+    district: Mapped[str | None] = mapped_column(String(120))
+    state: Mapped[str | None] = mapped_column(String(120))
+    contact: Mapped[str | None] = mapped_column(String(40))
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    accuracy_m: Mapped[float | None] = mapped_column(Float)
+    location_source: Mapped[str | None] = mapped_column(String(30))
+    formatted_address: Mapped[str | None] = mapped_column(Text)
 
     user: Mapped[User] = relationship(back_populates="addresses")
 
@@ -190,6 +204,10 @@ class Restaurant(Base, TimeMixin):
     address_line: Mapped[str | None] = mapped_column(String(400))
     city: Mapped[str | None] = mapped_column(String(120), index=True)
     pincode: Mapped[str | None] = mapped_column(String(20))
+    latitude: Mapped[float | None] = mapped_column(Float)
+    longitude: Mapped[float | None] = mapped_column(Float)
+    geo_accuracy_m: Mapped[float | None] = mapped_column(Float)
+    geo_updated_at: Mapped[datetime | None] = mapped_column(DateTime)
     logo_url: Mapped[str | None] = mapped_column(String(500))
     banner_url: Mapped[str | None] = mapped_column(String(500))
     approval_status: Mapped[str] = mapped_column(String(20), default="PENDING", nullable=False, index=True)
@@ -566,6 +584,16 @@ class Delivery(Base):
     picked_at: Mapped[datetime | None] = mapped_column(DateTime)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    # Pickup/drop coordinates snapshotted when a partner accepts. Tracking reads
+    # these first and falls back to restaurant/address coordinates for old orders.
+    pickup_latitude: Mapped[float | None] = mapped_column(Float)
+    pickup_longitude: Mapped[float | None] = mapped_column(Float)
+    drop_latitude: Mapped[float | None] = mapped_column(Float)
+    drop_longitude: Mapped[float | None] = mapped_column(Float)
+    route_distance_m: Mapped[float | None] = mapped_column(Float)
+    route_duration_s: Mapped[float | None] = mapped_column(Float)
+    route_source: Mapped[str | None] = mapped_column(String(30))
+    route_fetched_at: Mapped[datetime | None] = mapped_column(DateTime)
 
     order: Mapped[Order] = relationship(back_populates="delivery")
     partner: Mapped[User | None] = relationship()
@@ -584,6 +612,43 @@ class DeliveryAssignment(Base):
     assigned_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     status: Mapped[str] = mapped_column(String(20), default="OFFERED", nullable=False, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+
+
+class DeliveryLocation(Base):
+    """Current partner position only. One row per order; no history retained."""
+
+    __tablename__ = "delivery_locations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    order_id: Mapped[int] = mapped_column(
+        ForeignKey("orders.id", ondelete="CASCADE"), unique=True, nullable=False, index=True
+    )
+    partner_id: Mapped[int] = mapped_column(
+        ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    latitude: Mapped[float] = mapped_column(Float, nullable=False)
+    longitude: Mapped[float] = mapped_column(Float, nullable=False)
+    accuracy_m: Mapped[float | None] = mapped_column(Float)
+    source: Mapped[str | None] = mapped_column(String(30))
+    recorded_at: Mapped[datetime | None] = mapped_column(DateTime)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    order: Mapped[Order] = relationship()
+    partner: Mapped[User] = relationship()
+
+
+class GeocodeCache(Base):
+    """Short-lived cache for free geocoding/routing responses (no private data)."""
+
+    __tablename__ = "geocode_cache"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), nullable=False, index=True)
+    cache_key: Mapped[str] = mapped_column(String(300), unique=True, nullable=False, index=True)
+    payload_json: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
 
 
 class Notification(Base):

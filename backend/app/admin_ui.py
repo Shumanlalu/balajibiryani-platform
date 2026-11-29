@@ -31,6 +31,7 @@ NAV = [
     ("users", "Users", "Customers and account management", "users.view", "☺"),
     ("restaurants", "Restaurants", "Restaurant onboarding and management", "restaurants.view", "▣"),
     ("partners", "Delivery Partners", "Partner onboarding and management", "partners.view", "⇄"),
+    ("live_map", "Live Delivery Map", "Authorized live operations view", "delivery.live_view", "⌖"),
     ("verification", "Verification Queue", "Review restaurant and partner documents", "restaurants.manage", "✓"),
     ("coupons", "Coupons", "Promotions and discount codes", "coupons.manage", "%"),
     ("banners", "Banners", "Home page promotional banners", "banners.manage", "▥"),
@@ -326,7 +327,7 @@ async def section_page(request: Request, section: str):
 
     if section in CONFIG_GROUPS:
         return _page(request, "config", {"me": me, "section": section, "title": nav_item[1], "groups": CONFIG_GROUPS[section]})
-    custom = {"orders", "roles", "audio", "analytics", "audit", "health", "backups", "dashboard", "verification"}
+    custom = {"orders", "roles", "audio", "analytics", "audit", "health", "backups", "dashboard", "verification", "live_map"}
     if section in custom:
         context: dict[str, Any] = {"me": me}
         if section == "verification":

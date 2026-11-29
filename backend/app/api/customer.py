@@ -70,6 +70,7 @@ from app.services import (
     price_order,
     serialize_order,
     ticket_number,
+    tracking_http_response,
     transition_order,
     utcnow,
     validate_coupon,
@@ -471,6 +472,20 @@ def my_orders(
 def order_detail(order_id: int, user: CurrentUser, db: Session = Depends(get_db)):
     _active(user)
     return ok(serialize_order(_order_access(db, order_id, user), db))
+
+
+@router.get("/orders/{order_id}/tracking")
+def order_tracking(
+    order_id: int, request: Request, user: CurrentUser, db: Session = Depends(get_db)
+):
+    """Customer's own order only; ETag-backed polling with no private history."""
+    _active(user)
+    order = _order_access(db, order_id, user)
+    # The customer tracking view is deliberately narrower than generic order
+    # detail: restaurant/partner/admin access lives on their own scoped routes.
+    if order.user_id != user.id:
+        raise AppError("NOT_FOUND", "That tracking view isn't available.", 404)
+    return tracking_http_response(db, order, request)
 
 
 @router.get("/orders/{order_id}/events")

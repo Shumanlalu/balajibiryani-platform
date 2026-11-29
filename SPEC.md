@@ -129,15 +129,18 @@ Every transition writes `order_events` and creates notifications to relevant use
 - `POST /orders/{id}/review` `{rating, comment}` (DELIVERED only)
 - `POST /orders/{id}/report` `{issue_type, item_name?, description}`
 - `GET/POST /orders/{id}/chat`, `GET /orders/{id}/chat/since?after=id` (active delivery only, participant only)
+- `GET /orders/{id}/tracking` — customer's own order only; current partner position, pickup/drop, route/distance/ETA, stale state; ETag/304 polling, `no-store`.
+- `GET /geo/search?q=&latitude=&longitude=&limit=`, `GET /geo/reverse?latitude=&longitude=&zoom=`, `GET /geo/route?from_lat=&from_lng=&to_lat=&to_lng=` — authenticated backend proxy to OSM Nominatim/OSRM with caching, one-request-per-second throttling and self-host overrides. No client-side paid API calls.
 - `GET /notifications?unread_only=&page=`, `POST /notifications/read` `{ids?:[]}`
 - `GET/POST /support/tickets`, `GET /support/tickets/{id}`, `POST /support/tickets/{id}/messages`
 
 ### Restaurant (`/api/v1/restaurant`)
 - `POST /restaurant/register` `{restaurant_name, ...documents}` (multipart or JSON with uploaded paths)
-- `GET /restaurant/mine`, `PATCH /restaurant/mine`
+- `GET /restaurant/mine`, `PATCH /restaurant/mine` (accepts `latitude`, `longitude`, `geo_accuracy_m` for the confirmed pickup pin)
 - `PUT /restaurant/mine/hours` `{hours:[...]}`, `PUT /restaurant/mine/holidays` `{holidays:[...]}`
 - `POST /restaurant/mine/toggle` `{field: is_open|is_paused|busy_mode, value: bool}`
 - `GET /restaurant/mine/orders?status=`, `POST /orders/{id}/accept`, `/prepare`, `/ready` (same `/orders` router, permission-scoped)
+- `GET /restaurant/orders/{id}/tracking` — scoped to the signed-in restaurant's own order; same current-position/ETA payload as customer tracking.
 - CRUD `GET/POST/PATCH/DELETE /restaurant/mine/categories`, `/restaurant/mine/items`, `GET /restaurant/mine/items/{id}`, `PATCH /restaurant/mine/items/{id}/customizations` `{customization_groups:[{name,min_select,max_select,is_required,options:[{name,price_cents,is_available}]}]}`, `POST /restaurant/mine/items/{id}/availability`
 - Orders in `PENDING_APPROVAL` are hidden from restaurant list and detail endpoints until an admin approves them.
 - `GET /restaurant/mine/reports`, `GET /restaurant/mine/payouts`, `GET /restaurant/mine/staff`, `POST /restaurant/mine/staff`
@@ -148,6 +151,8 @@ Every transition writes `order_events` and creates notifications to relevant use
 - `GET /delivery/me`, `PATCH /delivery/me`, `POST /delivery/availability` `{online: bool}`
 - `GET /delivery/assignments?status=`, `POST /delivery/assignments/{id}/accept`, `/reject` `{reason?}`
 - `POST /deliveries/{id}/pickup`, `POST /deliveries/{id}/delivered` `{delivery_otp, proof_note?}`, `POST /deliveries/{id}/fail` `{reason}`
+- `POST /delivery/assignments/{id}/location` `{latitude, longitude, accuracy_m?, source: gps|network|manual}` — foreground partner ping, validated against assignment ownership, online/approved state, active status, accuracy and time.
+- `GET /delivery/assignments/{id}/tracking` — scoped view of the partner's own active delivery.
 - `GET /delivery/history`, `GET /delivery/earnings`, `POST /delivery/issues` `{order_id, description}`
 
 ### Admin (`/api/v1/admin`)
@@ -159,13 +164,14 @@ Every transition writes `order_events` and creates notifications to relevant use
 - `POST /admin/users/{id}/roles` `{role_codes:[], restaurant_id?}`
 - `GET /admin/audit?actor=&entity=&from=&to=`
 - `GET /admin/messages?order_id=&reason=` — requires `messages.read` AND non-empty `reason`; writes audit log. No blanket access.
+- `GET /admin/live-deliveries` — requires `delivery.live_view`; active current positions only, with order IDs/status/last updates for the operations map. No private history.
 - `POST /admin/maintenance` `{enabled, message}`; `POST /admin/backups` (sqlite online backup); `POST /admin/backups/{id}/restore`
 - `POST /admin/audio` multipart upload `{event_code, name, is_enabled, volume}`; `GET /admin/audio`, `PATCH /admin/audio/{id}`, `DELETE /admin/audio/{id}`, `GET /audio/{event_code}` public stream.
 - `GET /admin/configs`, `PATCH /admin/configs/{key}` `{value}` — policies, fees, support contact, payment methods, notification templates, funny error messages.
 
 ## 6. Config keys (defaults)
 
-`support.phone`, `support.email`, `support.contact_url`, `fees.delivery_cents`, `fees.service_cents`, `fees.tax_percent`, `orders.approval_required` (default true), `orders.auto_approve_below_cents` (default 0 = off), `cancellation.refund_before_prepare_percent` (100), `cancellation.refund_after_prepare_percent` (50), `delivery.auto_assign` (false), `delivery.accept_timeout_seconds` (120), `auth.dev_recovery_tokens` (true in dev, false in prod), `auth.min_password_length` (8), `maintenance.enabled` (false), `maintenance.message`, `payment.methods` (`["COD","MANUAL"]`), `notifications.enabled` (true), `errors.funny` (map of code->message), `privacy.retention_days` (365).
+`support.phone`, `support.email`, `support.contact_url`, `fees.delivery_cents`, `fees.service_cents`, `fees.tax_percent`, `orders.approval_required` (default true), `orders.auto_approve_below_cents` (default 0 = off), `cancellation.refund_before_prepare_percent` (100), `cancellation.refund_after_prepare_percent` (50), `delivery.auto_assign` (false), `delivery.accept_timeout_seconds` (120), `location.update_min_seconds` (10), `location.stale_after_seconds` (120), `location.max_accuracy_m` (200), `auth.dev_recovery_tokens` (true in dev, false in prod), `auth.min_password_length` (8), `maintenance.enabled` (false), `maintenance.message`, `payment.methods` (`["COD","MANUAL"]`), `notifications.enabled` (true), `errors.funny` (map of code->message), `privacy.retention_days` (365). OSM providers are environment overrides, not paid config: `BALAJI_GEOCODER_URL`, `BALAJI_ROUTER_URL`, `BALAJI_GEO_USER_AGENT`, `BALAJI_GEO_TIMEOUT_SECONDS`.
 
 ## 7. Web admin panel (server-rendered)
 
@@ -175,13 +181,13 @@ Login page, dashboard, and navigation for: users, restaurants, delivery partners
 
 `core` provides: `ApiClient` (HttpURLConnection, JSON, bearer token, refresh on 401, timeouts, TLS), `SessionStore` (SharedPreferences), `AppError` (friendly message, retryable, support), `BaseActivity` (progress, funny error dialog with **Retry** + **Help** buttons side by side, support contact from `/support/config`, network recovery), `OnboardingOverlay` (short 4–6 step guided highlights, once per account, replay from Help/Settings), `Json` helpers, `NotificationPoll` (in-app polling, local notification), `ImageLoader` (memory/disk cache, no external deps).
 
-Customer screens: Splash/Login/Register/Recovery, Home (banners, search, restaurants, categories), RestaurantDetail (menu + item customization + add to cart), Cart (transparent breakdown, coupon, address, payment method, place order with idempotency key), Orders (status/tracking, events, chat during active delivery, reorder, review, report issue), Support (tickets), Profile (addresses, security, delete request, replay guide, language). No wallet, no Google sign-in (show `PENDING` label only).
+Customer screens: Splash/Login/Register/Recovery, Home (banners, search, restaurants, categories), RestaurantDetail (menu + item customization + add to cart), Cart (transparent breakdown, coupon, address, payment method, place order with idempotency key), Orders (status, scoped live tracking map with partner marker/route/ETA/stale state, events, chat during active delivery, reorder, review, report issue), AddressMap (device location, OSM search/reverse, tap-to-move pin, full manual entry, exact confirmed coordinates), Support (tickets), Profile (addresses, security, delete request, replay guide, language). No wallet, no Google sign-in (show `PENDING` label only).
 
-Restaurant screens: Login/Register (verification upload), Dashboard (approval state, open/paused/busy toggles, incoming orders), OrderDetail (status buttons), Menu management (categories/items/availability), Hours & holidays, Reports/payouts, Staff, Support, guide.
+Restaurant screens: Login/Register (verification upload), Dashboard (approval state, open/paused/busy toggles, incoming orders), OrderDetail (status buttons plus scoped rider/pickup/drop/route/ETA/stale tracking map), Menu management (categories/items/availability), Hours & holidays, Reports/payouts, Staff, Support, guide.
 
-Delivery screens: Login/Register (documents), Dashboard (online toggle, offers), AssignmentDetail (accept/reject, navigation via external maps intent, pickup OTP, delivery OTP proof, failure), History/Earnings, Support, safety info, guide.
+Delivery screens: Login/Register (documents), Dashboard (online toggle, offers), AssignmentDetail (accept/reject, OSM pickup/drop markers and route, `geo:` handoff, foreground-only GPS sharing with runtime permission/denial fallback, pickup OTP, delivery OTP proof, failure), History/Earnings, Support, safety info, guide.
 
-Design: original warm orange/cream palette, clean cards, readable text, responsive layouts, Hindi/English strings where practical, low-end device friendly, no unnecessary permissions (INTERNET only; camera/storage only if needed for uploads, requested at runtime). Handle slow networks, empty/loading/error states. Keep APK small.
+Design: original warm orange/cream palette, clean cards, readable text, responsive layouts, Hindi/English strings where practical, low-end device friendly. Permissions are minimal: `INTERNET` plus `ACCESS_COARSE_LOCATION`/`ACCESS_FINE_LOCATION` requested at runtime only for map-assisted addresses and active-delivery sharing. Approximate-only grants are accepted and labelled; denial always leaves manual address/navigation paths usable. Camera/storage are requested only if uploads are added. Handle slow networks, empty/loading/error states. Keep APK small.
 
 ## 9. Security & privacy
 
@@ -191,7 +197,7 @@ Design: original warm orange/cream palette, clean cards, readable text, responsi
 - HTTPS required in production (document reverse proxy). Dev cleartext only for emulator/localhost.
 - Audit logs for admin actions, especially message access and refunds.
 - Private chat visible only to order participants; admin access requires `messages.read` + reason + audit entry.
-- Deliveries track location only while assigned and online (document; no background tracking in v1).
+- Deliveries share a real current position only while assigned, online, accurate enough and the delivery screen is foregrounded. The backend validates ownership/state, throttles updates, marks stale positions, and deletes the single current row on terminal transitions. No history, background service or public coordinate endpoint exists. Admin live map requires `delivery.live_view`.
 - Account deletion workflow, privacy policy/terms pages in admin-configurable content.
 - Funny error messages configurable; raw errors never returned to clients.
 

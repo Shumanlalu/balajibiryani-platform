@@ -16,3 +16,8 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
 }
+
+dependencies {
+    // Open-source maps: MapLibre Android + OpenStreetMap tiles. No paid SDK.
+    api 'org.maplibre.gl:android-sdk:11.11.0'
+}

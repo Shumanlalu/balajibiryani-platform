@@ -1,24 +1,35 @@
 """Shared business logic: config, pricing, notifications, order state machine."""
 from __future__ import annotations
 
+import hashlib
 import json
+import logging
+import math
 import secrets
+import threading
+import time
+from collections import deque
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any
+from urllib.parse import urlencode
 
-from fastapi import Request
+import httpx
+from fastapi import Request, Response
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.config import default_configs
-from app.errors import AppError, config_value
+from app.config import default_configs, settings
+from app.errors import AppError, config_value, ok
 from app.models import (
+    Address,
     AuditLog,
     Config,
     Coupon,
     Delivery,
     DeliveryAssignment,
+    DeliveryLocation,
+    GeocodeCache,
     Item,
     Notification,
     Order,
@@ -33,6 +44,8 @@ from app.security import effective_permissions, primary_role, role_names
 
 # NOTE: utcnow is re-exported from models for all service helpers.
 from app.models import utcnow  # noqa: E402
+
+logger = logging.getLogger("balajibiryani.location")
 
 
 # ---------------------------------------------------------------------------
@@ -230,6 +243,526 @@ def notify_order_participants(
             notify(db, restaurant.owner_user_id, title, body, kind, data)
     if order.delivery and order.delivery.partner_id:
         notify(db, order.delivery.partner_id, title, body, kind, data)
+
+
+# ---------------------------------------------------------------------------
+# Free geocoding / routing proxy and live tracking
+# ---------------------------------------------------------------------------
+_geo_rate_lock = threading.Lock()
+_geo_request_times: deque[float] = deque()
+
+
+def _geo_throttle() -> None:
+    """Stay inside the public Nominatim budget: at most one request per second."""
+    with _geo_rate_lock:
+        now = time.monotonic()
+        while _geo_request_times and now - _geo_request_times[0] >= 1.0:
+            _geo_request_times.popleft()
+        if _geo_request_times:
+            wait = 1.0 - (now - _geo_request_times[0])
+            if wait > 0:
+                time.sleep(wait)
+        _geo_request_times.append(time.monotonic())
+
+
+def _geo_cache_key(kind: str, key: str) -> str:
+    return f"{kind}:{key}"
+
+
+def _read_geo_cache(db: Session, kind: str, key: str) -> dict[str, Any] | None:
+    row = db.query(GeocodeCache).filter(GeocodeCache.cache_key == _geo_cache_key(kind, key)).first()
+    if row is None or row.expires_at <= utcnow():
+        return None
+    value = jloads(row.payload_json, None)
+    return value if isinstance(value, dict) else None
+
+
+def _write_geo_cache(db: Session, kind: str, key: str, payload: dict[str, Any], ttl_seconds: int) -> None:
+    cache_key = _geo_cache_key(kind, key)
+    row = db.query(GeocodeCache).filter(GeocodeCache.cache_key == cache_key).first()
+    expires = utcnow() + timedelta(seconds=ttl_seconds)
+    if row is None:
+        row = GeocodeCache(kind=kind, cache_key=cache_key, payload_json=jdumps(payload), expires_at=expires)
+        db.add(row)
+    else:
+        row.payload_json = jdumps(payload)
+        row.expires_at = expires
+        row.kind = kind
+    db.commit()
+
+
+def _geo_get_json(path: str, params: dict[str, Any]) -> Any | None:
+    """One identifiable, bounded HTTP GET. Failures return None, never fake data."""
+    _geo_throttle()
+    headers = {
+        "User-Agent": settings.geo_user_agent,
+        "Accept": "application/json",
+    }
+    try:
+        with httpx.Client(timeout=settings.geo_timeout_seconds, headers=headers) as client:
+            response = client.get(path, params=params)
+            response.raise_for_status()
+            return response.json()
+    except (httpx.HTTPError, ValueError) as exc:
+        logger.warning("Geo provider request failed: %s", type(exc).__name__)
+        return None
+
+
+def _as_float(value: Any) -> float | None:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return number if math.isfinite(number) else None
+
+
+def haversine_m(a: dict[str, float] | None, b: dict[str, float] | None) -> float | None:
+    if not a or not b:
+        return None
+    lat1, lon1 = a["latitude"], a["longitude"]
+    lat2, lon2 = b["latitude"], b["longitude"]
+    radius = 6371000.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    h = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return round(2 * radius * math.asin(min(1.0, math.sqrt(h))), 1)
+
+
+def _point(lat: Any, lng: Any) -> dict[str, float] | None:
+    latitude, longitude = _as_float(lat), _as_float(lng)
+    if latitude is None or longitude is None:
+        return None
+    if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+        return None
+    return {"latitude": latitude, "longitude": longitude}
+
+
+def _address_part(address: dict[str, Any], *keys: str) -> str | None:
+    for key in keys:
+        value = address.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _geo_result(payload: dict[str, Any]) -> dict[str, Any] | None:
+    point = _point(payload.get("lat"), payload.get("lon"))
+    if point is None:
+        return None
+    display = payload.get("display_name")
+    display = display.strip() if isinstance(display, str) else ""
+    address_raw = payload.get("address")
+    address_raw = address_raw if isinstance(address_raw, dict) else {}
+    address = {
+        key: value
+        for key in ("house_number", "road", "suburb", "neighbourhood", "city", "town", "village",
+                    "district", "state", "postcode", "country")
+        if (value := _address_part(address_raw, key)) is not None
+    }
+    return {
+        "found": bool(display),
+        "display_name": display,
+        "address": address,
+        **point,
+        "source": "openstreetmap-nominatim",
+    }
+
+
+def geo_reverse(db: Session, latitude: float, longitude: float, zoom: int = 18) -> dict[str, Any]:
+    point = _point(latitude, longitude)
+    if point is None:
+        return {"found": False, "display_name": "", "address": {}, "source": "invalid"}
+    zoom = max(0, min(20, int(zoom)))
+    key = f"{point['latitude']:.6f}:{point['longitude']:.6f}:{zoom}"
+    cached = _read_geo_cache(db, "reverse", key)
+    if cached is not None:
+        return cached
+    params = {
+        "format": "jsonv2",
+        "lat": point["latitude"],
+        "lon": point["longitude"],
+        "zoom": zoom,
+        "addressdetails": 1,
+    }
+    raw = _geo_get_json(f"{settings.geocoder_url}/reverse", params)
+    result = _geo_result(raw or {})
+    if result is None:
+        result = {"found": False, "display_name": "", "address": {}, **point,
+                  "source": "unavailable"}
+    _write_geo_cache(db, "reverse", key, result, 7 * 24 * 3600 if result["found"] else 600)
+    return result
+
+
+def geo_search(
+    db: Session,
+    query: str,
+    latitude: float | None = None,
+    longitude: float | None = None,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    query = (query or "").strip()
+    if len(query) < 2:
+        return []
+    limit = max(1, min(10, int(limit)))
+    center = _point(latitude, longitude) if latitude is not None and longitude is not None else None
+    parts = [f"{query}", f"{limit}", f"{center['latitude']:.5f}" if center else "-"]
+    key = "|".join(parts)
+    cached = _read_geo_cache(db, "search", key)
+    if cached is not None:
+        items = cached.get("items")
+        return items if isinstance(items, list) else []
+    params: dict[str, Any] = {
+        "q": query,
+        "format": "jsonv2",
+        "addressdetails": 1,
+        "limit": limit,
+    }
+    if center:
+        # viewbox biases Nominatim towards the current map; bounded=0 keeps
+        # India-wide and out-of-view results available when the query is better.
+        delta = 2.0
+        params["viewbox"] = (
+            f"{center['longitude'] - delta},{center['latitude'] + delta},"
+            f"{center['longitude'] + delta},{center['latitude'] - delta}"
+        )
+        params["bounded"] = 0
+    raw = _geo_get_json(f"{settings.geocoder_url}/search", params)
+    items: list[dict[str, Any]] = []
+    if isinstance(raw, list):
+        for entry in raw:
+            result = _geo_result(entry if isinstance(entry, dict) else {})
+            if result is not None:
+                items.append(result)
+    if center:
+        items.sort(key=lambda item: haversine_m(center, item) or float("inf"))
+    payload = {"items": items}
+    _write_geo_cache(db, "search", key, payload, 7 * 24 * 3600 if items else 600)
+    return items
+
+
+def geo_route(
+    db: Session,
+    from_lat: float,
+    from_lng: float,
+    to_lat: float,
+    to_lng: float,
+) -> dict[str, Any]:
+    start, end = _point(from_lat, from_lng), _point(to_lat, to_lng)
+    direct = haversine_m(start, end)
+    unavailable = {
+        "available": False,
+        "distance_m": direct,
+        "duration_s": None,
+        "geometry": None,
+        "source": "straight_line_fallback",
+    }
+    if start is None or end is None:
+        return {**unavailable, "distance_m": None}
+    key = (
+        f"{start['latitude']:.6f},{start['longitude']:.6f};"
+        f"{end['latitude']:.6f},{end['longitude']:.6f}"
+    )
+    cached = _read_geo_cache(db, "route", key)
+    if cached is not None:
+        return cached
+    coords = (
+        f"{start['longitude']},{start['latitude']};{end['longitude']},{end['latitude']}"
+    )
+    raw = _geo_get_json(
+        f"{settings.router_url}/route/v1/driving/{coords}",
+        {"overview": "full", "geometries": "geojson", "steps": "false"},
+    )
+    routes = raw.get("routes") if isinstance(raw, dict) else None
+    route = routes[0] if isinstance(routes, list) and routes else None
+    if isinstance(route, dict):
+        geometry = route.get("geometry")
+        result = {
+            "available": True,
+            "distance_m": _as_float(route.get("distance")) or direct,
+            "duration_s": _as_float(route.get("duration")),
+            "geometry": geometry if isinstance(geometry, dict) else None,
+            "source": "osrm",
+        }
+        _write_geo_cache(db, "route", key, result, 24 * 3600)
+        return result
+    _write_geo_cache(db, "route", key, unavailable, 3600)
+    return unavailable
+
+
+def _route_key(a: dict[str, float], b: dict[str, float]) -> str:
+    return (
+        f"{a['latitude']:.6f},{a['longitude']:.6f};"
+        f"{b['latitude']:.6f},{b['longitude']:.6f}"
+    )
+
+
+def trip_coordinates(db: Session, order: Order) -> tuple[dict[str, float] | None, dict[str, float] | None]:
+    """Pickup and drop coordinates for an order, never invented addresses."""
+    delivery = order.delivery
+    pickup = None
+    drop = None
+    if delivery is not None:
+        pickup = _point(delivery.pickup_latitude, delivery.pickup_longitude)
+        drop = _point(delivery.drop_latitude, delivery.drop_longitude)
+    if pickup is None and order.restaurant_id:
+        restaurant = db.get(Restaurant, order.restaurant_id)
+        if restaurant is not None:
+            pickup = _point(restaurant.latitude, restaurant.longitude)
+    if drop is None:
+        snapshot = jloads(order.address_snapshot_json, {})
+        if isinstance(snapshot, dict):
+            drop = _point(snapshot.get("latitude"), snapshot.get("longitude"))
+        if drop is None and order.address_id:
+            address = db.get(Address, order.address_id)
+            if address is not None:
+                drop = _point(address.latitude, address.longitude)
+    return pickup, drop
+
+
+def snapshot_trip_coordinates(db: Session, order: Order) -> None:
+    """Freeze operational pickup/drop coordinates when a partner accepts."""
+    if order.delivery is None:
+        return
+    pickup, drop = trip_coordinates(db, order)
+    delivery = order.delivery
+    delivery.pickup_latitude = pickup["latitude"] if pickup else None
+    delivery.pickup_longitude = pickup["longitude"] if pickup else None
+    delivery.drop_latitude = drop["latitude"] if drop else None
+    delivery.drop_longitude = drop["longitude"] if drop else None
+    db.flush()
+
+
+def _cached_route(db: Session, a: dict[str, float] | None, b: dict[str, float] | None,
+                  allow_fetch: bool, include_geometry: bool = True) -> dict[str, Any]:
+    if a is None or b is None:
+        return {
+            "available": False,
+            "distance_m": None,
+            "duration_s": None,
+            "geometry": None,
+            "source": "unavailable",
+        }
+    route = _read_geo_cache(db, "route", _route_key(a, b))
+    if route is None and allow_fetch:
+        route = geo_route(db, a["latitude"], a["longitude"], b["latitude"], b["longitude"])
+    if route is None:
+        route = {
+            "available": False,
+            "distance_m": haversine_m(a, b),
+            "duration_s": None,
+            "geometry": None,
+            "source": "unavailable",
+        }
+    if not include_geometry:
+        route = {**route, "geometry": None}
+    return route
+
+
+def _config_number(db: Session, key: str, default: float) -> float:
+    try:
+        return float(get_config(db, key, default))
+    except (TypeError, ValueError):
+        return float(default)
+
+
+def _normalise_recorded_at(value: datetime | None, fallback: datetime) -> datetime:
+    if value is None:
+        return fallback
+    if value.tzinfo is not None:
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+    return value
+
+
+def record_partner_location(db: Session, user: User, assignment: DeliveryAssignment,
+                            payload: Any) -> DeliveryLocation:
+    """Validate and upsert the single current position for an active delivery."""
+    if not user.is_approved or not user.delivery_online:
+        raise AppError("LOCATION_INACTIVE", "Go online and accept a delivery before sharing location.", 409)
+    if assignment.partner_id != user.id:
+        raise AppError("FORBIDDEN", "That assignment belongs to another partner.", 403)
+    if assignment.status not in {"ACCEPTED", "ASSIGNED", "PICKED_UP"}:
+        raise AppError("LOCATION_INACTIVE", "Location is shared only while a delivery is active.", 409)
+    order = db.get(Order, assignment.order_id)
+    if order is None:
+        raise AppError("NOT_FOUND", "That order is no longer available.", 404)
+    if order.status in TERMINAL or order.status in {"FAILED_DELIVERY"}:
+        raise AppError("LOCATION_INACTIVE", "This delivery is already closed.", 409)
+    max_accuracy = _config_number(db, "location.max_accuracy_m", 200)
+    accuracy = payload.accuracy_m
+    if accuracy is not None and accuracy > max_accuracy:
+        raise AppError(
+            "LOCATION_ACCURACY_POOR",
+            "GPS signal is too weak to share a reliable position. Move outdoors and try again.",
+            400,
+            retryable=True,
+        )
+    now = utcnow()
+    min_interval = _config_number(db, "location.update_min_seconds", 10)
+    stale_after = _config_number(db, "location.stale_after_seconds", 120)
+    recorded_at = _normalise_recorded_at(payload.recorded_at, now)
+    if recorded_at > now + timedelta(seconds=60) or recorded_at < now - timedelta(seconds=max(600, stale_after * 3)):
+        raise AppError("LOCATION_TIME_INVALID", "The device clock looks wrong. Please try again.", 400)
+    current = db.query(DeliveryLocation).filter(DeliveryLocation.order_id == order.id).first()
+    if current is not None and (now - current.updated_at).total_seconds() < min_interval:
+        raise AppError(
+            "LOCATION_TOO_FAST",
+            "Location was just updated. We will try again in a few seconds.",
+            429,
+            retryable=True,
+        )
+    if current is None:
+        current = DeliveryLocation(
+            order_id=order.id,
+            partner_id=user.id,
+            latitude=payload.latitude,
+            longitude=payload.longitude,
+            accuracy_m=accuracy,
+            source=payload.source,
+            recorded_at=recorded_at,
+            updated_at=now,
+            sequence=1,
+        )
+        db.add(current)
+    else:
+        current.partner_id = user.id
+        current.latitude = payload.latitude
+        current.longitude = payload.longitude
+        current.accuracy_m = accuracy
+        current.source = payload.source
+        current.recorded_at = recorded_at
+        current.updated_at = now
+        current.sequence = (current.sequence or 0) + 1
+    db.commit()
+    return current
+
+
+def stop_tracking(db: Session, order_id: int) -> None:
+    """Remove the current position; no history is retained."""
+    db.query(DeliveryLocation).filter(DeliveryLocation.order_id == order_id).delete(
+        synchronize_session=False
+    )
+
+
+def _location_payload(db: Session, row: DeliveryLocation | None) -> dict[str, Any]:
+    if row is None:
+        return {
+            "available": False,
+            "latitude": None,
+            "longitude": None,
+            "accuracy_m": None,
+            "source": None,
+            "recorded_at": None,
+            "age_seconds": None,
+            "is_stale": True,
+            "is_approximate": False,
+            "partner_id": None,
+            "partner_name": None,
+        }
+    now = utcnow()
+    stamp = row.recorded_at or row.updated_at
+    age = max(0.0, (now - stamp).total_seconds())
+    stale_after = _config_number(db, "location.stale_after_seconds", 120)
+    partner = db.get(User, row.partner_id)
+    return {
+        "available": True,
+        "latitude": row.latitude,
+        "longitude": row.longitude,
+        "accuracy_m": row.accuracy_m,
+        "source": row.source,
+        "recorded_at": iso(stamp),
+        "age_seconds": round(age, 1),
+        "is_stale": age > stale_after,
+        "is_approximate": row.accuracy_m is not None and row.accuracy_m > 100,
+        "partner_id": row.partner_id,
+        "partner_name": partner.full_name or partner.username if partner else None,
+    }
+
+
+def _eta(route: dict[str, Any], location: dict[str, Any], drop: dict[str, float] | None,
+         order: Order, db: Session, route_mode: str) -> tuple[int | None, str]:
+    if location["available"] and not location["is_stale"] and drop:
+        point = _point(location["latitude"], location["longitude"])
+        remaining = _cached_route(db, point, drop, route_mode == "auto", include_geometry=False)
+        duration = remaining.get("duration_s")
+        if remaining.get("available") and duration:
+            return max(1, math.ceil(float(duration) / 60)), "route_from_partner"
+    duration = route.get("duration_s")
+    if route.get("available") and duration:
+        prep = 0 if order.status in {"PICKED_UP", "DELIVERED"} else (
+            order.restaurant.prep_time_min if order.restaurant else 0
+        )
+        return max(1, math.ceil((float(duration) + prep * 60) / 60)), "route_plus_prep"
+    return None, "unavailable"
+
+
+def tracking_payload(db: Session, order: Order, *, route_mode: str = "auto",
+                     compact: bool = False) -> dict[str, Any]:
+    """Scoped, privacy-minimal live tracking view shared by all four clients."""
+    delivery = order.delivery
+    pickup, drop = trip_coordinates(db, order)
+    current = db.query(DeliveryLocation).filter(DeliveryLocation.order_id == order.id).first()
+    location = _location_payload(db, current)
+    route = _cached_route(db, pickup, drop, route_mode == "auto" and not compact, not compact)
+    eta_minutes, eta_basis = _eta(route, location, drop, order, db, route_mode)
+    partner = db.get(User, delivery.partner_id) if delivery and delivery.partner_id else None
+    return {
+        "order_id": order.id,
+        "order_public_id": order.public_id,
+        "status": order.status,
+        "pickup": pickup,
+        "drop": drop,
+        "partner": (
+            {"id": partner.id, "name": partner.full_name or partner.username}
+            if partner else None
+        ),
+        "location": location,
+        "route": route,
+        "eta_minutes": eta_minutes,
+        "eta_basis": eta_basis,
+        "server_time": iso(utcnow()),
+    }
+
+
+def _etag_state(value: Any) -> Any:
+    """Drop fields that legitimately change on every poll from the ETag."""
+    volatile = {"server_time", "age_seconds"}
+    if isinstance(value, dict):
+        return {key: _etag_state(item) for key, item in value.items() if key not in volatile}
+    if isinstance(value, list):
+        return [_etag_state(item) for item in value]
+    return value
+
+
+def tracking_http_response(db: Session, order: Order, request: Request, *,
+                           route_mode: str = "auto", compact: bool = False) -> Response:
+    payload = tracking_payload(db, order, route_mode=route_mode, compact=compact)
+    fingerprint = hashlib.sha256(
+        json.dumps(_etag_state(payload), sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+    etag = f'"{fingerprint[:24]}"'
+    headers = {"ETag": etag, "Cache-Control": "no-store"}
+    if request.headers.get("if-none-match") == etag:
+        return Response(status_code=304, headers=headers)
+    return ok(payload, headers=headers)
+
+
+def live_deliveries(db: Session) -> list[dict[str, Any]]:
+    """Active current positions only; used by the permission-gated admin map."""
+    active_statuses = {"APPROVED", "PREPARING", "READY_FOR_PICKUP", "ASSIGNED", "PICKED_UP", "FAILED_DELIVERY"}
+    rows = (
+        db.query(DeliveryLocation)
+        .join(Order, Order.id == DeliveryLocation.order_id)
+        .filter(Order.status.in_(active_statuses))
+        .order_by(DeliveryLocation.updated_at.desc())
+        .all()
+    )
+    items = []
+    for row in rows:
+        order = db.get(Order, row.order_id)
+        if order is not None:
+            items.append(tracking_payload(db, order, route_mode="cached", compact=True))
+    return items
 
 
 # ---------------------------------------------------------------------------
@@ -435,6 +968,9 @@ def transition_order(
         order.approved_at = utcnow()
     if to_status == "REJECTED":
         order.rejected_at = utcnow()
+    if to_status in TERMINAL or to_status == "FAILED_DELIVERY":
+        # Current position only: terminal transitions stop tracking and delete it.
+        stop_tracking(db, order.id)
     event = OrderEvent(
         order_id=order.id,
         from_status=from_status,

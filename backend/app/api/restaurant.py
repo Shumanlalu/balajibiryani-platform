@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi import UploadFile
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.db import get_db
 from app.errors import AppError, ok
@@ -59,6 +59,7 @@ from app.services import (
     model_dict,
     serialize_order,
     serialize_restaurant,
+    tracking_http_response,
     transition_order,
     utcnow,
 )
@@ -67,6 +68,23 @@ from app.uploads import DOC_EXTS, IMAGE_EXTS, form_text, public_path, save_uploa
 router = APIRouter(tags=["restaurant"])
 
 T = TypeVar("T", bound=BaseModel)
+
+
+def _apply_pickup_point(restaurant: Restaurant, latitude, longitude, accuracy_m=None) -> bool:
+    """Set the kitchen's confirmed pickup pin, never an invented address."""
+    if latitude is None and longitude is None and accuracy_m is None:
+        return False
+    if latitude is None or longitude is None:
+        raise AppError(
+            "VALIDATION_ERROR",
+            "Send both latitude and longitude for the pickup point.",
+            400,
+        )
+    restaurant.latitude = latitude
+    restaurant.longitude = longitude
+    restaurant.geo_accuracy_m = accuracy_m
+    restaurant.geo_updated_at = utcnow()
+    return True
 
 
 async def read_payload(request: Request, model: type[T], documents: bool = False) -> T:
@@ -83,12 +101,23 @@ async def read_payload(request: Request, model: type[T], documents: bool = False
         ]
         if uploaded:
             data["documents"] = [public_path(path) for path in uploaded]
-        return model.model_validate(data)
+        return _validate(model, data)
     try:
         raw = await request.json()
     except Exception:
         raise AppError("VALIDATION_ERROR", "Please send a valid JSON body.", 422)
-    return model.model_validate(raw or {})
+    return _validate(model, raw or {})
+
+
+def _validate(model: type[T], data: dict) -> T:
+    try:
+        return model.model_validate(data)
+    except ValidationError:
+        raise AppError(
+            "VALIDATION_ERROR",
+            "Some fields are invalid. Please check them and try again.",
+            422,
+        )
 
 
 def my_restaurant(user: User, db: Session) -> Restaurant:
@@ -167,6 +196,7 @@ async def register_restaurant(request: Request, user: CurrentUser, db: Session =
         value = getattr(payload, field)
         if value is not None:
             setattr(restaurant, field, value)
+    _apply_pickup_point(restaurant, payload.latitude, payload.longitude, payload.geo_accuracy_m)
     documents = list(payload.documents or [])
     if payload.document_path and payload.document_path not in documents:
         documents.append(payload.document_path)
@@ -192,12 +222,24 @@ async def patch_mine(request: Request, user: CurrentUser, db: Session = Depends(
     payload = await read_payload(request, RestaurantPatchIn)
     restaurant = my_restaurant(user, db)
     data = payload.model_dump(exclude_none=True)
+    pickup_updated = _apply_pickup_point(
+        restaurant, payload.latitude, payload.longitude, payload.geo_accuracy_m
+    )
+    for key in ("latitude", "longitude", "geo_accuracy_m"):
+        data.pop(key, None)
+    if pickup_updated:
+        data["pickup_point"] = {
+            "latitude": restaurant.latitude,
+            "longitude": restaurant.longitude,
+            "accuracy_m": restaurant.geo_accuracy_m,
+        }
     if "config_json" in data:
         current = jloads(restaurant.config_json, {})
         current.update(data.pop("config_json"))
         restaurant.config_json = json.dumps(current, ensure_ascii=False)
     for key, value in data.items():
-        setattr(restaurant, key, value)
+        if key != "pickup_point":
+            setattr(restaurant, key, value)
     db.commit()
     write_audit(db, request, user, "update", "restaurants", restaurant.id, data)
     return ok(serialize_restaurant(restaurant, detailed=True))
@@ -291,6 +333,16 @@ def _scoped_order(db: Session, order_id: int, user: User) -> Order:
             403,
         )
     return order
+
+
+@router.get("/restaurant/orders/{order_id}/tracking")
+def restaurant_order_tracking(
+    order_id: int, request: Request, user: CurrentUser, db: Session = Depends(get_db)
+):
+    """Kitchen view of its own active delivery only."""
+    require_approved(user)
+    order = _scoped_order(db, order_id, user)
+    return tracking_http_response(db, order, request)
 
 
 @router.post("/orders/{order_id}/prepare")

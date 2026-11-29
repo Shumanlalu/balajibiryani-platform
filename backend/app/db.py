@@ -46,10 +46,11 @@ def _sqlite_path() -> Path | None:
     return Path(raw).resolve()
 
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # Columns introduced after the first release. create_all() never alters an
 # existing table, so these are applied idempotently on both SQLite and Postgres.
+# All entries are nullable or carry a safe default: no existing row is rewritten.
 COLUMN_ADDITIONS: dict[str, dict[str, dict[str, str]]] = {
     "users": {
         "preferences_json": {"sqlite": "TEXT DEFAULT '{}' NOT NULL", "postgresql": "TEXT DEFAULT '{}' NOT NULL"},
@@ -62,6 +63,36 @@ COLUMN_ADDITIONS: dict[str, dict[str, dict[str, str]]] = {
             "postgresql": "INTEGER DEFAULT 0 NOT NULL",
         },
         "note": {"sqlite": "TEXT", "postgresql": "TEXT"},
+    },
+    "addresses": {
+        "full_name": {"sqlite": "TEXT", "postgresql": "TEXT"},
+        "house": {"sqlite": "TEXT", "postgresql": "TEXT"},
+        "street": {"sqlite": "TEXT", "postgresql": "TEXT"},
+        "area": {"sqlite": "TEXT", "postgresql": "TEXT"},
+        "district": {"sqlite": "TEXT", "postgresql": "TEXT"},
+        "state": {"sqlite": "TEXT", "postgresql": "TEXT"},
+        "contact": {"sqlite": "TEXT", "postgresql": "TEXT"},
+        "latitude": {"sqlite": "REAL", "postgresql": "DOUBLE PRECISION"},
+        "longitude": {"sqlite": "REAL", "postgresql": "DOUBLE PRECISION"},
+        "accuracy_m": {"sqlite": "REAL", "postgresql": "DOUBLE PRECISION"},
+        "location_source": {"sqlite": "TEXT", "postgresql": "TEXT"},
+        "formatted_address": {"sqlite": "TEXT", "postgresql": "TEXT"},
+    },
+    "restaurants": {
+        "latitude": {"sqlite": "REAL", "postgresql": "DOUBLE PRECISION"},
+        "longitude": {"sqlite": "REAL", "postgresql": "DOUBLE PRECISION"},
+        "geo_accuracy_m": {"sqlite": "REAL", "postgresql": "DOUBLE PRECISION"},
+        "geo_updated_at": {"sqlite": "TEXT", "postgresql": "TIMESTAMP"},
+    },
+    "deliveries": {
+        "pickup_latitude": {"sqlite": "REAL", "postgresql": "DOUBLE PRECISION"},
+        "pickup_longitude": {"sqlite": "REAL", "postgresql": "DOUBLE PRECISION"},
+        "drop_latitude": {"sqlite": "REAL", "postgresql": "DOUBLE PRECISION"},
+        "drop_longitude": {"sqlite": "REAL", "postgresql": "DOUBLE PRECISION"},
+        "route_distance_m": {"sqlite": "REAL", "postgresql": "DOUBLE PRECISION"},
+        "route_duration_s": {"sqlite": "REAL", "postgresql": "DOUBLE PRECISION"},
+        "route_source": {"sqlite": "TEXT", "postgresql": "TEXT"},
+        "route_fetched_at": {"sqlite": "TEXT", "postgresql": "TIMESTAMP"},
     },
 }
 

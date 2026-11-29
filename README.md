@@ -109,7 +109,8 @@ All orders begin in `PENDING_APPROVAL`. Only an authorized admin can approve or 
 - SQLite (embedded), Python/FastAPI, Java/Android SDK, server-rendered admin UI — all free/open source.
 - In-app notifications are DB-backed and polled while the app is active. No FCM/push account is required.
 - Optional SMTP email uses your own configured provider; no email service is bundled.
-- Navigation uses an external `geo:` intent, so no paid maps SDK.
+- Maps and geocoding use open-source MapLibre/OpenStreetMap and the free OSRM/Nominatim proxies in the backend; no Google Maps/Places/Geocoding/Directions paid API is used.
+- Live tracking uses foreground-only Android location and scoped polling with ETags; navigation can also hand off to any installed maps app through `geo:`.
 - Audio files are self-hosted and optional.
 
 ## Costs you may choose to incur later (NOT required now)

@@ -48,6 +48,11 @@ public final class CustomerAddressActivity extends ApiActivity {
                         getResources().getColor(com.balajibiryani.core.R.color.bb_muted)));
                 String instructions = Json.str(a, "instructions");
                 if (!instructions.isEmpty()) Ui.addPair(this, card, "Instructions", instructions);
+                double lat = com.balajibiryani.core.MapGeoJson.number(a.opt("latitude"));
+                double lng = com.balajibiryani.core.MapGeoJson.number(a.opt("longitude"));
+                if (com.balajibiryani.core.MapGeoJson.valid(lat, lng)) {
+                    Ui.addPair(this, card, "Map pin", String.format(java.util.Locale.US, "%.6f, %.6f", lat, lng));
+                }
                 if (pickMode) {
                     card.setOnClickListener(v -> {
                         Intent out = new Intent();
@@ -75,13 +80,12 @@ public final class CustomerAddressActivity extends ApiActivity {
     }
 
     private void openForm(JSONObject address) {
-        Intent i = new Intent(this, com.balajibiryani.core.FormScreen.class);
+        // AddressMapActivity handles both map-assisted and fully manual entry.
+        Intent i = new Intent(this, AddressMapActivity.class);
         i.putExtra("title", address == null ? "New address" : "Edit address");
-        i.putExtra("endpoint", address == null ? "/addresses" : "/addresses/{id}");
-        i.putExtra("method", address == null ? "POST" : "PATCH");
-        i.putExtra("fieldsPreset", "address_new");
         i.putExtra("id", Json.str(address, "id"));
         i.putExtra("item", address == null ? "{}" : address.toString());
+        if (pickMode) i.putExtra("mode", "pick");
         startActivityForResult(i, FORM);
     }
 
@@ -97,6 +101,15 @@ public final class CustomerAddressActivity extends ApiActivity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == FORM && resultCode == RESULT_OK) load();
+        if (requestCode != FORM || resultCode != RESULT_OK) return;
+        String savedItem = data == null ? "" : data.getStringExtra("item");
+        if (pickMode && savedItem != null && !savedItem.isEmpty()) {
+            Intent out = new Intent();
+            out.putExtra("item", savedItem);
+            setResult(RESULT_OK, out);
+            finish();
+            return;
+        }
+        load();
     }
 }

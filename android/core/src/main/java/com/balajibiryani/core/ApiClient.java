@@ -77,6 +77,44 @@ public final class ApiClient {
     public String baseUrl() { return baseUrl; }
     public SessionStore session() { return session; }
 
+    /** A conditional GET result. 304 keeps the caller's cached payload untouched. */
+    public static final class Conditional {
+        public final int status;
+        public final String etag;
+        public final Object data;
+        Conditional(int status, String etag, Object data) {
+            this.status = status;
+            this.etag = etag;
+            this.data = data;
+        }
+        public boolean notModified() { return status == 304; }
+    }
+
+    /**
+     * GET with If-None-Match support. Location polling uses this so an unchanged
+     * tracking snapshot costs one small 304 response instead of a full payload.
+     */
+    public Conditional getConditional(String path, String etag) throws AppError {
+        Response first = once("GET", path, null, null, true, etag);
+        if (first.status == 304) return new Conditional(304, etag, null);
+        if (first.status == 401 && !session.getRefresh().isEmpty()) {
+            if (!refresh()) {
+                session.clear();
+                throw new AppError("Your session expired. Please sign in again.", "AUTH_EXPIRED", false, "", "", 401);
+            }
+            Response second = once("GET", path, null, null, true, etag);
+            if (second.status == 304) return new Conditional(304, etag, null);
+            return unwrapConditional(second);
+        }
+        return unwrapConditional(first);
+    }
+
+    private Conditional unwrapConditional(Response r) throws AppError {
+        if (r.status < 200 || r.status >= 300) throw AppError.from(r.errorObject, r.status, session.getSupport());
+        Object data = r.body instanceof JSONObject ? ((JSONObject) r.body).opt("data") : null;
+        return new Conditional(r.status, r.etag, data == null || data == JSONObject.NULL ? r.body : data);
+    }
+
     public Object get(String path) throws AppError { return request("GET", path, null, null, true); }
     public Object getPublic(String path) throws AppError { return request("GET", path, null, null, false); }
     public Object post(String path, JSONObject body) throws AppError { return post(path, body, null); }
@@ -159,6 +197,11 @@ public final class ApiClient {
 
     private Response once(String method, String path, JSONObject body, String idempotencyKey, boolean authenticated)
             throws AppError {
+        return once(method, path, body, idempotencyKey, authenticated, null);
+    }
+
+    private Response once(String method, String path, JSONObject body, String idempotencyKey, boolean authenticated,
+                          String ifNoneMatch) throws AppError {
         HttpURLConnection conn = null;
         if (baseUrl == null || baseUrl.isEmpty()) {
             throw new AppError(
@@ -185,6 +228,9 @@ public final class ApiClient {
             if (idempotencyKey != null && !idempotencyKey.isEmpty()) {
                 conn.setRequestProperty("Idempotency-Key", idempotencyKey);
             }
+            if (ifNoneMatch != null && !ifNoneMatch.isEmpty()) {
+                conn.setRequestProperty("If-None-Match", ifNoneMatch);
+            }
             boolean hasBody = body != null && ("POST".equals(method) || "PATCH".equals(method) || "PUT".equals(method)
                     || "DELETE".equals(method));
             if (hasBody) {
@@ -201,7 +247,7 @@ public final class ApiClient {
                 }
             }
             int status = conn.getResponseCode();
-            String raw = read(conn);
+            String raw = status == 304 ? "" : read(conn);
             Object parsed = parse(raw);
             JSONObject error = null;
             if (parsed instanceof JSONObject && ((JSONObject) parsed).has("error")) {
@@ -210,7 +256,7 @@ public final class ApiClient {
                 JSONObject support = error == null ? null : error.optJSONObject("support");
                 if (support != null && support.length() > 0) session.saveSupport(support);
             }
-            return new Response(status, parsed, error);
+            return new Response(status, parsed, error, conn.getHeaderField("ETag"));
         } catch (SocketTimeoutException e) {
             throw AppError.from(e);
         } catch (IOException e) {
@@ -249,10 +295,12 @@ public final class ApiClient {
         final int status;
         final Object body;
         final JSONObject errorObject;
-        Response(int status, Object body, JSONObject errorObject) {
+        final String etag;
+        Response(int status, Object body, JSONObject errorObject, String etag) {
             this.status = status;
             this.body = body;
             this.errorObject = errorObject;
+            this.etag = etag;
         }
     }
 }

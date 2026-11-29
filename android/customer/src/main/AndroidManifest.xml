@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <application
         android:name=".App"
         android:allowBackup="false"
@@ -22,6 +24,7 @@
         <activity android:name=".ChatActivity" android:exported="false" />
         <activity android:name=".ProfileActivity" android:exported="false" />
         <activity android:name=".CustomerAddressActivity" android:exported="false" />
+        <activity android:name=".AddressMapActivity" android:exported="false" />
         <activity android:name=".NotificationsActivity" android:exported="false" />
 
         <activity android:name="com.balajibiryani.core.ListScreen" android:exported="false" />
